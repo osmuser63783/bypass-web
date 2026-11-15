@@ -487,7 +487,7 @@ header { min-width: 0; overflow: hidden; }
     <ul>
       <li>the site serving this page: Cloudflare Pages (<a href="https://www.cloudflare.com/privacypolicy/" target="_blank" rel="noopener">Cloudflare's privacy policy</a>);</li>
       <li>the <strong>background map</strong>: OpenFreeMap, or openstreetmap.org's tiles if you pick them. It also sees which part of the world you look at. "No basemap" avoids it;</li>
-      <li>the <strong>bundle</strong>, when you load or update an area: by default download.openplanetdata.com, which logs the file, time, IP address and user agent (<a href="https://openplanetdata.com/privacy/" target="_blank" rel="noopener">Open Planet Data's privacy policy</a>). The parts of the file you fetch show roughly which area you loaded;</li>
+      <li>the <strong>bundle</strong>, when you load or update an area: by default download.openplanetdata.com, which logs the file, time, user agent and country, and a keyed hash of your IP address instead of the address; the logs are kept without a time limit (<a href="https://openplanetdata.com/privacy/" target="_blank" rel="noopener">Open Planet Data's privacy policy</a>). The parts of the file you fetch show roughly which area you loaded;</li>
       <li>any address a query's <code>style:</code> section names (styles, tiles, icons). A shared link whose query does this doesn't run until you press Run.</li>
     </ul>
     <p>Only when you click: <strong>Load into JOSM</strong> talks to JOSM on your own computer, which then downloads the objects from the OpenStreetMap API. <strong>Open in CoMaps</strong> puts the results' names and positions in the link, so comaps.at sees them if the app isn't installed. Links to openstreetmap.org, Wikidata and other sites open those sites.</p>
