@@ -11,7 +11,7 @@
 import * as G from './geometry.js';
 import { quadtile, calcRanges, calcParents, inU31Ranges } from './ovindex.js';
 import { latFromY, lonFromX } from './bundle.js';
-import { NO_WAYNODE_IDS, Unsupported } from './errors.js';
+import { Unsupported } from './errors.js';
 import { cpCompare } from './text.js';
 
 const MODES = { l: 0, ll: 1, llb: 2 };
@@ -26,7 +26,7 @@ class Section { constructor(pos, localFrom, first) { this.pos = pos; this.id = 0
 
 export function localize(engine, st, ctx) {
   if (!engine.store.bundle.header.wayNodeIds) {
-    throw new Unsupported('`local` splits ways at shared nodes, which needs way-node IDs. ' + NO_WAYNODE_IDS);
+    throw new Unsupported('`local` splits ways at shared nodes, which needs way-node IDs. ' + engine.noWayNodeIds);
   }
   return new Localizer(engine, st, ctx).run();
 }

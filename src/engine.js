@@ -32,6 +32,7 @@ const STATEMENT_NAMES = { query: 'query', union: 'union', recurse: 'recurse', co
 export class Engine {
   constructor(store) {
     this.store = store; this.version = -1; this.deadline = Infinity; this.ticks = 0; this.maxTimeout = Infinity;
+    this.noWayNodeIds = NO_WAYNODE_IDS;   // the end of every way-node-ID message; NO_WAYNODE_IDS_FILE for an imported file
     this.dataTime = null;     // the OSM data's time (2026-11-09T21:22:17Z), set by whoever opened the bundle:
   }                           // Overpass's timestamp_osm_base (engine.py data_time)
 
@@ -170,7 +171,7 @@ export class Engine {
   /** The nodes of a way (canonical refs, closing node included), which needs way-node IDs. */
   wayNodes(r) {
     if (!this.store.bundle.header.wayNodeIds) {
-      throw new Unsupported('Recursing from ways to their nodes needs way-node IDs. ' + NO_WAYNODE_IDS);
+      throw new Unsupported('Recursing from ways to their nodes needs way-node IDs. ' + this.noWayNodeIds);
     }
     const t = this.tileOf(r), i = this.indexOf(r), s = t.ptOff[i], e = t.ptOff[i + 1], out = [];
     if (!(t.flags[i] & F_NODE_IDS)) return out;

@@ -5,7 +5,7 @@
 import { ANY_NEAR_MAX_CELLS, AREA, POSITIVE_TAG_KINDS, SLOT, STANDALONE, TYPE_INDEX_OF, acceptsUntagged, cartesian, compileTags, cross, decoded, gcd, isArea, isDerived, isVnode, keyedFeatures, lineDistance, partMeetsBox, partPoints, px, py, segmentsIntersect } from './engine-base.js';
 import { F_DUPLICATE, F_NODE_IDS } from './tes.js';
 import { OUTSIDE, PolygonArea } from './areas.js';
-import { NO_WAYNODE_IDS, RuntimeQLError, Unsupported } from './errors.js';
+import { RuntimeQLError, Unsupported } from './errors.js';
 import { evaluate, truthy } from './expr.js';
 import { featureMeetsBox, featuresInBoxEstimate, forEachInBox } from './spatial.js';
 import { latFromY, lonFromX, xFromLon, yFromLat } from './bundle.js';
@@ -126,7 +126,7 @@ export class QueryMethods {
   untaggedNodes(tests, emit) {
     if (!this.store.bundle.header.wayNodeIds) {
       throw new Unsupported('This query matches nodes without tags, which a bundle only has as way nodes with IDs. ' +
-        NO_WAYNODE_IDS);
+        this.noWayNodeIds);
     }
     const boxes = tests.map(t => t.box).filter(Boolean);
     const lead = boxes.length ? boxes.reduce((a, b) => ((b.maxX - b.minX) * (b.maxY - b.minY) < (a.maxX - a.minX) * (a.maxY - a.minY) ? b : a)) : null;

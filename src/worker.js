@@ -7,6 +7,7 @@ import { Bundle, BundleReplaced, urlSource, blobSource, bytesSource, unsealChunk
 import { TileStore } from './store.js';
 import { Geocoder } from './geocode.js';
 import { Engine, Unsupported } from './engine.js';
+import { NO_WAYNODE_IDS_FILE } from './errors.js';
 import { expand } from './turbo.js';
 import { render } from './render.js';
 import * as lib from './library.js';
@@ -15,10 +16,12 @@ import { tileIndex } from './spatial.js';
 const PARALLEL = 6;
 let cur = null;                 // { meta, bundle, store, engine }
 
-/** An engine over a library's tiles, with the bundle's release time as Overpass's timestamp_osm_base. */
+/** An engine over a library's tiles, with the bundle's release time as Overpass's timestamp_osm_base; an
+ *  imported file's way-node-ID messages say how to make the file again, since it can't be loaded again. */
 function openEngine(store, meta) {
   const engine = new Engine(store);
   if (meta?.timestamp) engine.dataTime = new Date(meta.timestamp).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  if (meta?.source?.kind === 'file') engine.noWayNodeIds = NO_WAYNODE_IDS_FILE;
   return engine;
 }
 const remotes = new Map();      // url -> Promise<Bundle> (opened once per session)

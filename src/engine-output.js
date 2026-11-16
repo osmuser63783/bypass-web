@@ -4,7 +4,6 @@
 
 import { DERIVED, bboxMatcher, clipMemberWay, clipWayPoints, clippedCenterOrBounds, clippedPoint, isDerived, isVnode, lat7, lon7, overpassCenter, partCount, partPoints, px, py, verbatimRelGeom } from './engine-base.js';
 import { F_NODE_IDS, TYPES } from './tes.js';
-import { NO_WAYNODE_IDS } from './errors.js';
 import { calcIndex, calcParents, calcRanges, inU31Ranges, quadtile } from './ovindex.js';
 import { latFromY, lonFromX } from './bundle.js';
 import * as G from './geometry.js';
@@ -142,7 +141,7 @@ export class OutputMethods {
         if (t.flags[i] & F_NODE_IDS) {
           const s0 = t.ptOff[i], ids = Array.from(t.nodeIds.subarray(s0, t.ptOff[i + 1]));
           d.nodes = t.isArea(i) && ids.length ? [...ids, ids[0]] : ids;
-        } else if (o.geom !== 'geom') ctx.notes.add("Way 'nodes' lists omitted. " + NO_WAYNODE_IDS);
+        } else if (o.geom !== 'geom') ctx.notes.add("Way 'nodes' lists omitted. " + this.noWayNodeIds);
       }
       if (o.geom === 'geom') d.geometry = latlon(this.ownPart(t, i));
     } else if (full) {

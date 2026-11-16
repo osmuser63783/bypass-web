@@ -10,10 +10,14 @@ __m["errors.js"] = (() => {
 /** Valid Overpass QL that the browser engine doesn't do (yet), or that needs data a bundle doesn't have. */
 class Unsupported extends Error {}
 
-/** Every way-node-ID guard ends with this. The Open Planet Data bundle has way-node IDs since its release of
- *  10 November 2026, so only areas saved from earlier releases (or custom bundles saved without -w) lack them. */
+/** Every way-node-ID guard ends with one of these (the engine's `noWayNodeIds`). The Open Planet Data bundle has
+ *  way-node IDs since its release of 10 November 2026, so only areas saved from earlier releases (or custom
+ *  bundles saved without -w) lack them. An imported .gob file can't be loaded again, so its text says how to
+ *  save one with them: both `gol build` and `gol save` need -w. */
 const NO_WAYNODE_IDS = 'This saved area has no way-node IDs: it was loaded from a bundle release before ' +
   '10 November 2026 (or from a bundle saved without them). Load the area again from the current bundle.';
+const NO_WAYNODE_IDS_FILE = 'This saved area has no way-node IDs: its .gob file was saved without them. ' +
+  'Make the file again with -w in both steps (gol build -w, then gol save -w) and import that.';
 
 /** An error while a parsed query runs (a timeout, filters too weak; ql.py RuntimeQLError). Overpass answers it
  *  with HTTP 200, the output so far and the error as a remark: `overpass` is the remark's text in Overpass's
@@ -27,7 +31,7 @@ class Incomplete extends Error {
   constructor(msg, bbox) { super(msg); this.kind = 'incomplete'; this.extra = { bbox }; }
 }
 
-return { Unsupported, NO_WAYNODE_IDS, RuntimeQLError, Incomplete };
+return { Unsupported, NO_WAYNODE_IDS, NO_WAYNODE_IDS_FILE, RuntimeQLError, Incomplete };
 })();
 // ---- text.js
 __m["text.js"] = (() => {
@@ -3144,7 +3148,7 @@ __m["localize.js"] = (() => {
 const G = __m["geometry.js"];
 const { quadtile, calcRanges, calcParents, inU31Ranges } = __m["ovindex.js"];
 const { latFromY, lonFromX } = __m["bundle.js"];
-const { NO_WAYNODE_IDS, Unsupported } = __m["errors.js"];
+const { Unsupported } = __m["errors.js"];
 const { cpCompare } = __m["text.js"];
 
 const MODES = { l: 0, ll: 1, llb: 2 };
@@ -3159,7 +3163,7 @@ class Section { constructor(pos, localFrom, first) { this.pos = pos; this.id = 0
 
 function localize(engine, st, ctx) {
   if (!engine.store.bundle.header.wayNodeIds) {
-    throw new Unsupported('`local` splits ways at shared nodes, which needs way-node IDs. ' + NO_WAYNODE_IDS);
+    throw new Unsupported('`local` splits ways at shared nodes, which needs way-node IDs. ' + engine.noWayNodeIds);
   }
   return new Localizer(engine, st, ctx).run();
 }
@@ -4510,7 +4514,7 @@ __m["engine-query.js"] = (() => {
 const { ANY_NEAR_MAX_CELLS, AREA, POSITIVE_TAG_KINDS, SLOT, STANDALONE, TYPE_INDEX_OF, acceptsUntagged, cartesian, compileTags, cross, decoded, gcd, isArea, isDerived, isVnode, keyedFeatures, lineDistance, partMeetsBox, partPoints, px, py, segmentsIntersect } = __m["engine-base.js"];
 const { F_DUPLICATE, F_NODE_IDS } = __m["tes.js"];
 const { OUTSIDE, PolygonArea } = __m["areas.js"];
-const { NO_WAYNODE_IDS, RuntimeQLError, Unsupported } = __m["errors.js"];
+const { RuntimeQLError, Unsupported } = __m["errors.js"];
 const { evaluate, truthy } = __m["expr.js"];
 const { featureMeetsBox, featuresInBoxEstimate, forEachInBox } = __m["spatial.js"];
 const { latFromY, lonFromX, xFromLon, yFromLat } = __m["bundle.js"];
@@ -4631,7 +4635,7 @@ class QueryMethods {
   untaggedNodes(tests, emit) {
     if (!this.store.bundle.header.wayNodeIds) {
       throw new Unsupported('This query matches nodes without tags, which a bundle only has as way nodes with IDs. ' +
-        NO_WAYNODE_IDS);
+        this.noWayNodeIds);
     }
     const boxes = tests.map(t => t.box).filter(Boolean);
     const lead = boxes.length ? boxes.reduce((a, b) => ((b.maxX - b.minX) * (b.maxY - b.minY) < (a.maxX - a.minX) * (a.maxY - a.minY) ? b : a)) : null;
@@ -5474,7 +5478,6 @@ __m["engine-output.js"] = (() => {
 
 const { DERIVED, bboxMatcher, clipMemberWay, clipWayPoints, clippedCenterOrBounds, clippedPoint, isDerived, isVnode, lat7, lon7, overpassCenter, partCount, partPoints, px, py, verbatimRelGeom } = __m["engine-base.js"];
 const { F_NODE_IDS, TYPES } = __m["tes.js"];
-const { NO_WAYNODE_IDS } = __m["errors.js"];
 const { calcIndex, calcParents, calcRanges, inU31Ranges, quadtile } = __m["ovindex.js"];
 const { latFromY, lonFromX } = __m["bundle.js"];
 const G = __m["geometry.js"];
@@ -5612,7 +5615,7 @@ class OutputMethods {
         if (t.flags[i] & F_NODE_IDS) {
           const s0 = t.ptOff[i], ids = Array.from(t.nodeIds.subarray(s0, t.ptOff[i + 1]));
           d.nodes = t.isArea(i) && ids.length ? [...ids, ids[0]] : ids;
-        } else if (o.geom !== 'geom') ctx.notes.add("Way 'nodes' lists omitted. " + NO_WAYNODE_IDS);
+        } else if (o.geom !== 'geom') ctx.notes.add("Way 'nodes' lists omitted. " + this.noWayNodeIds);
       }
       if (o.geom === 'geom') d.geometry = latlon(this.ownPart(t, i));
     } else if (full) {
@@ -5671,6 +5674,7 @@ const STATEMENT_NAMES = { query: 'query', union: 'union', recurse: 'recurse', co
 class Engine {
   constructor(store) {
     this.store = store; this.version = -1; this.deadline = Infinity; this.ticks = 0; this.maxTimeout = Infinity;
+    this.noWayNodeIds = NO_WAYNODE_IDS;   // the end of every way-node-ID message; NO_WAYNODE_IDS_FILE for an imported file
     this.dataTime = null;     // the OSM data's time (2026-11-09T21:22:17Z), set by whoever opened the bundle:
   }                           // Overpass's timestamp_osm_base (engine.py data_time)
 
@@ -5809,7 +5813,7 @@ class Engine {
   /** The nodes of a way (canonical refs, closing node included), which needs way-node IDs. */
   wayNodes(r) {
     if (!this.store.bundle.header.wayNodeIds) {
-      throw new Unsupported('Recursing from ways to their nodes needs way-node IDs. ' + NO_WAYNODE_IDS);
+      throw new Unsupported('Recursing from ways to their nodes needs way-node IDs. ' + this.noWayNodeIds);
     }
     const t = this.tileOf(r), i = this.indexOf(r), s = t.ptOff[i], e = t.ptOff[i + 1], out = [];
     if (!(t.flags[i] & F_NODE_IDS)) return out;
