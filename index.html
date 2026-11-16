@@ -25,10 +25,11 @@
 <link rel="icon" href="icon-32.png" type="image/png" sizes="32x32">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="stylesheet" href="vendor/maplibre-gl-6.18.0/maplibre-gl.css" integrity="sha384-S+OnE5M4U3Qc2nR0RgljGrVs06xqfRg8L7uFk/pOF5+sRuSDG4oKkqKZmFrx7w09">
-<script src="vendor/js-yaml-4.3.2/js-yaml.min.js" integrity="sha384-uwLg6oO8ZhFG2SuQfgmkMtosjtrFYlkPspa/cXS+b3D8GLRTHMDl/mTwqImdlKQO"></script>
-<script src="examples.js"></script>
-<script src="vendor/overpass-wizard.js"></script>
-<script src="export.js"></script>
+<!-- defer: they run after parsing, in this order and before app/main.js (a module), so the page shows sooner -->
+<script defer src="vendor/js-yaml-4.3.2/js-yaml.min.js" integrity="sha384-uwLg6oO8ZhFG2SuQfgmkMtosjtrFYlkPspa/cXS+b3D8GLRTHMDl/mTwqImdlKQO"></script>
+<script defer src="examples.js"></script>
+<script defer src="vendor/overpass-wizard.js"></script>
+<script defer src="export.js"></script>
 <style>
 :root {
   --bg: #f6f7f9; --panel: #ffffff; --text: #1d232b; --muted: #5f6b7a; --border: #dde2e8;

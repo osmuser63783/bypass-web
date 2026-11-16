@@ -6,11 +6,12 @@
 // left as it is: during development serve.py sends `no-cache` instead.
 import { createHash } from 'node:crypto';
 import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 
 const PUBLISH = ['index.html', 'app', 'src', 'data', 'vendor', 'ui-map.js', 'export.js', 'examples.js', 'serve.py',
   'LICENSES.txt', 'LICENSE.txt', 'icon.svg', 'icon-32.png', 'icon-180.png',
-  'preview.jpg', 'google630684d18807411d.html'];   // link previews; Google Search Console's verification
+  'preview.jpg', 'google630684d18807411d.html',    // link previews; Google Search Console's verification
+  '404.html', 'robots.txt'];                       // without 404.html, Pages answers unknown addresses with index.html
 // The analytics token comes from --analytics or, for a Git-connected Cloudflare Pages build, from the
 // BYPASS_ANALYTICS_TOKEN environment variable; unset or empty, the release counts nothing.
 const args = process.argv.slice(2);
@@ -21,13 +22,18 @@ const out = args[0] || 'site';
 const BEACON_HOST = 'https://static.cloudflareinsights.com';
 // Cloudflare Pages (and Netlify) read _headers; other hosts serve it as a plain file, which does no harm. A <meta> CSP
 // can't say frame-ancestors, so this is where "not inside other sites" is sent (core.js checks it too).
+// COOP allows popups: the JOSM button on Safari opens JOSM's address in a tab and later sends that tab on to
+// /zoom, which plain same-origin would cut off. Files referenced with ?v=<release> can be kept a year (each
+// release asks for new addresses); index.html and the files it doesn't version keep Pages' revalidating default.
+const IMMUTABLE = ['/app/*', '/src/*', '/vendor/*', '/data/*', '/ui-map.js', '/export.js', '/examples.js'];
 const HEADERS = `# Response headers for Cloudflare Pages (tools-release.mjs writes this file)
 /*
   Content-Security-Policy: frame-ancestors 'none'
   X-Frame-Options: DENY
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
-`;
+  Cross-Origin-Opener-Policy: same-origin-allow-popups
+${IMMUTABLE.map(p => `${p}\n  Cache-Control: public, max-age=31536000, immutable\n`).join('')}`;
 
 // hidden files and folders (.DS_Store, editors' and tools' bookkeeping) are never published
 const hidden = (p) => p.split(/[\\/]/).some(part => part.startsWith('.') && part !== '.' && part !== '..');
@@ -62,6 +68,22 @@ count += rewrite('app/core.js', /new Worker\("src\/worker\.js"/g, () => `new Wor
 for (const f of readdirSync(join(out, 'app')).filter(f => f.endsWith('.js'))) {
   count += rewrite(`app/${f}`, /fetch\("(data\/[^"?]+)"\)/g, (m, url) => `fetch("${url}${v}")`, 0);
 }
+// the modules app/main.js imports, directly or not (static imports only), each as a modulepreload hint in <head>:
+// the browser asks for all of them at once instead of finding them one import level at a time
+const STATIC_IMPORT = /(?:\bfrom\s*|^import\s*)(["'])(\.{1,2}\/[^"'?]+\.m?js)\1/gm;
+function startupModules(entry) {
+  const seen = new Set([entry]), order = [];
+  for (let i = 0, queue = [entry]; i < queue.length; i++) {
+    const f = queue[i];
+    for (const [, , rel] of readFileSync(f, 'utf8').matchAll(STATIC_IMPORT)) {
+      const dep = posix.normalize(posix.join(posix.dirname(f), rel));
+      if (!seen.has(dep)) { seen.add(dep); order.push(dep); queue.push(dep); }
+    }
+  }
+  return order;
+}
+const preload = startupModules('app/main.js');
+rewrite('index.html', /<link rel="stylesheet"[^>]*>/, (m) => `${m}\n${preload.map(f => `<link rel="modulepreload" href="${f}${v}">`).join('\n')}`);
 // the modules: every relative import, static or dynamic, in the engine (src/), the page (app/), ui-map.js and
 // CodeMirror 6 (MapLibre's .mjs included: its worker's address is derived from the module's own and versioned by
 // MapLibre). CodeMirror's files import each other: versioning only app/editor.js's imports would load a second
@@ -83,4 +105,4 @@ if (token) {
   rewrite('index.html', /\n[ \t]*<!-- ANALYTICS-ON [\s\S]*? -->/, () => '');
 }
 writeFileSync(join(out, '_headers'), HEADERS);
-console.log(`${out}/: release ${release}, ${files.length} files, ${count} references versioned, analytics ${token ? 'on' : 'off'}`);
+console.log(`${out}/: release ${release}, ${files.length} files, ${count} references versioned, ${preload.length} modules preloaded, analytics ${token ? 'on' : 'off'}`);
