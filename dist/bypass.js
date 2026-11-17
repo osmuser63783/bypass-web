@@ -6273,6 +6273,7 @@ const PLACE_RANK = { continent: 0, country: 1, state: 2, region: 3, province: 3,
   city: 6, borough: 7, town: 7, suburb: 8, quarter: 9, village: 9, neighbourhood: 10, hamlet: 10, locality: 11 };
 const TYPE = ['node', 'way', 'relation'];
 const SETTLEMENTS = new Set(['city', 'town', 'village']);   // before other areas of the same name (turbo.py _SETTLEMENTS)
+const COUNTRY_LEVEL = 3;                                    // admin_level 2 or place=country: before settlements
 
 const title = (s) => s.toLowerCase().replace(/(^|[^\p{L}\p{N}'])(\p{L})/gu, (m, a, b) => a + b.toUpperCase());   // Python str.title()
 const coord = (v, limit) => Math.max(-limit, Math.min(limit, Number(v))).toFixed(7);
@@ -6303,12 +6304,12 @@ class Geocoder {
     const key = name.toLowerCase();
     if (this.cache.has(key)) return this.cache.get(key);
     const e = this.e, found = new Map();
-    for (const k of NAME_KEYS) {                     // name first; other name keys only if nothing matched
+    for (const k of NAME_KEYS) {                     // name and name:en first; other name keys only if nothing matched
       for (const v of this.variants(name)) {
         if (v.includes('"') || v.includes('\\')) continue;
         for (const r of this.withTag(k, v)) if (String(e.tag(r, k)).trim().toLowerCase() === key) found.set(r, r);
       }
-      if (found.size) break;
+      if (found.size && k !== 'name') break;      // name:en counts as name (turbo.py _rank): Finland, not an islet
     }
     // a place node that is the label/admin_centre of a boundary stands for that boundary
     for (const r of [...found.values()]) {
@@ -6362,7 +6363,9 @@ class Geocoder {
     // a settlement, or the boundary its node stands for: Kraków the city before the county of the same name
     const node = this.linked.get(r);
     const settlement = SETTLEMENTS.has(place) || (node !== undefined && SETTLEMENTS.has(e.tag(node, 'place')));
-    return [cls, settlement ? 0 : 1, wiki, admin ? Math.min(lvl, prank + 2) : prank + 2, type === 0 ? 0 : -this.size(r),
+    const level = admin ? Math.min(lvl, prank + 2) : prank + 2;
+    // a country before a same-name settlement (Togo before the town with name:en Togo; turbo.py _rank)
+    return [cls, level <= COUNTRY_LEVEL ? 0 : 1, settlement ? 0 : 1, wiki, level, type === 0 ? 0 : -this.size(r),
       type === 2 ? 0 : 1, e.idOf(r)];
   }
 
