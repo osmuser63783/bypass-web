@@ -161,7 +161,7 @@ function splitFrontMatter(text) {
 
 // Paint or layout? Ultra lets layers list both at the top level and sorts them (MapLibre style spec).
 const LAYOUT_ALWAYS = new Set(["visibility", "line-cap", "line-join", "line-miter-limit", "line-round-limit", "line-sort-key",
-  "fill-sort-key", "circle-sort-key", "fill-extrusion-edge-radius"]);
+  "fill-sort-key", "circle-sort-key"]);
 const PAINT_SYMBOL = /^(icon|text)-(opacity|color|halo-color|halo-width|halo-blur|translate|translate-anchor)$/;
 const LAYER_KEYS = new Set(["id", "type", "source", "source-layer", "filter", "minzoom", "maxzoom", "metadata", "paint", "layout", "beforeLayerId"]);
 /** Front matter sources get ids of the page's own, so they're removed with its layers when the style changes. */
@@ -237,6 +237,11 @@ function withSelectedColour(layer) {
 }
 
 const EMPTY_FC = { type: "FeatureCollection", features: [] };
+// The style's root keys front matter may set besides terrain (MapLibre's style spec): a globe (projection:
+// {type: globe}), the sky and atmosphere, the light on 3D extrusions. Without them, the base style's own apply.
+const SCENE_KEYS = ["projection", "sky", "light"];
+const DEFAULT_LIGHT = { anchor: "viewport", color: "#ffffff", intensity: 0.5, position: [1.15, 210, 30] };   // the spec's defaults
+const MAX_PITCH = 85;                    // MapLibre's limit; the sky shows above about 60°
 const AREA_HIT_PX = 6;                       // how near an outline a click or hover counts as on it
 const LABEL_CHAR_PX = 7, LABEL_HALF_HEIGHT_PX = 9;   // the size of an area's name on the map (12px text), roughly
 
@@ -334,12 +339,17 @@ class ResultMap {
     this.popupFn = null;
     this.hover = false;
     this.map = new maplibregl.Map({ container: el, style: this.styleFor(), center: [center[1], center[0]], zoom,
-      attributionControl: false, hash: false, maxPitch: 60 });
+      attributionControl: false, hash: false, maxPitch: MAX_PITCH });
     this.map.addControl(new SafeAttribution(), "bottom-right");
     this.map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "top-right");
     this.map.addControl(new maplibregl.ScaleControl({ unit: "metric" }), "bottom-left");
     this.ready = false;                    // isStyleLoaded() stays false while tiles load, so track style.load
-    this.map.on("style.load", () => { this.ready = true; this.apply(); });
+    this.map.on("style.load", () => {
+      const st = this.map.getStyle();                // the base style's own scene, to go back to
+      this.baseScene = Object.fromEntries(SCENE_KEYS.map(k => [k, st[k]]));
+      this.ready = true;
+      this.apply();
+    });
     this.map.on("error", (ev) => {
       const m = ev?.error?.message || String(ev?.error || "");
       if (this.state.styleUrl && !this.ready && !ev?.sourceId && !ev?.tile) {   // the front matter's style didn't load
@@ -477,6 +487,7 @@ class ResultMap {
       } catch (e) { this.styleNote("Front matter style layer " + (item.layer.type || "?") + ": " + e.message); }
     }
     this.applyTerrain();
+    this.applyScene();
     for (const url of imgs) m.loadImage(url).then(r => { if (!m.hasImage(url)) m.addImage(url, r.data); }).catch(e => this.styleNote("Front matter icon " + url + ": " + e.message));
     // boxes (download preview, incomplete data)
     m.addSource(OWN + "boxes", { type: "geojson", data: this.boxesFC() });
@@ -497,6 +508,17 @@ class ResultMap {
     const own = typeof t.source === "string" && this.state.userSources && Object.hasOwn(this.state.userSources, t.source);
     try { this.map.setTerrain({ ...t, source: own ? fmSourceId(t.source) : t.source }); }
     catch (e) { this.styleNote("Front matter terrain: " + e.message); }
+  }
+
+  /** Front matter projection, sky and light, else the base style's (a query without them undoes the last one's). */
+  applyScene() {
+    const m = this.map, own = this.state.scene ?? {}, base = this.baseScene ?? {};
+    const set = { projection: (v) => m.setProjection(v), sky: (v) => m.setSky(v),
+      light: (v) => m.setLight({ ...DEFAULT_LIGHT, ...(base.light ?? {}), ...(v ?? {}) }) };
+    for (const k of SCENE_KEYS) {
+      const v = own[k] && typeof own[k] === "object" ? own[k] : base[k];
+      try { set[k](v); } catch (e) { this.styleNote(`Front matter ${k}: ${e.message}`); }
+    }
   }
 
   boxesFC() {
@@ -594,8 +616,9 @@ class ResultMap {
     const own = style && typeof style === "object" && !Array.isArray(style) ? style : {};
     this.state.userSources = own.sources && typeof own.sources === "object" && !Array.isArray(own.sources) ? own.sources : null;
     this.state.terrain = own.terrain ?? null;
+    this.state.scene = Object.fromEntries(SCENE_KEYS.map(k => [k, own[k] ?? null]));
     this.state.userLayers = layers ? layers.map((l, k) => normalizeLayer(l, k, this.state.userSources)) : null;
-    this.state.styleKey = JSON.stringify([url, layers, this.state.userSources, this.state.terrain]);
+    this.state.styleKey = JSON.stringify([url, layers, this.state.userSources, this.state.terrain, this.state.scene]);
     const src = this.map.getSource(SRC);
     if ((url || null) !== this.state.styleUrl) this.setStyleUrl(url);    // apply() runs on style.load
     else if (this.ready && src && this.state.styleKey === this.appliedStyleKey) src.setData(fc);
@@ -644,13 +667,13 @@ class ResultMap {
     for (const f of this.state.fc.features) walk(f.geometry.coordinates);
     if (s <= n) this.fit([s, w, n, e]);
   }
-  /** Applies front matter `options` (center, zoom, bounds, pitch, bearing) before a run. */
+  /** Applies front matter `options` (center, zoom, bounds, pitch, bearing, roll) before a run. */
   applyOptions(o) {
     if (!o || typeof o !== "object") return;
     if (Array.isArray(o.bounds) && o.bounds.length === 4) { const [w, s, e, n] = o.bounds.flat(); this.fit([s, w, n, e], 22); }
     const j = {};
     if (Array.isArray(o.center)) j.center = o.center;
-    for (const k of ["zoom", "pitch", "bearing"]) if (typeof o[k] === "number") j[k] = o[k];
+    for (const k of ["zoom", "pitch", "bearing", "roll"]) if (typeof o[k] === "number") j[k] = o[k];
     if (Object.keys(j).length) this.map.jumpTo(j);
   }
   on(ev, fn) { this.map.on(ev, fn); }

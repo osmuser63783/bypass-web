@@ -23,7 +23,7 @@ function applyNewOptions(options) {
   if (key === appliedOptions) return null;
   appliedOptions = key;
   if (!options || typeof options !== "object") return null;
-  const set = ["center", "zoom", "bounds", "pitch", "bearing"].filter(k => k in options);
+  const set = ["center", "zoom", "bounds", "pitch", "bearing", "roll"].filter(k => k in options);
   if (!set.length) return null;
   rmap.applyOptions(options);
   return `Map ${set.join(", ")} set by the query's front matter (options): on the first Run and when you change ` +
