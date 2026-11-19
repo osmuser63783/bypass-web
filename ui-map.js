@@ -75,13 +75,17 @@ function relationPolygon(e) {
 
 /**
  * The geometry of make/convert output. Overpass gives geom() of a closed way as a LineString and of a relation
- * as a collection of lines; with area tags (the test for ways) they become polygons, holes nested by inRing.
+ * as a collection of its members: lines, and points for node members (a boundary's admin_centre and label).
+ * With area tags (the test for ways) the lines become polygons, holes nested by inRing, and the points are
+ * left out; otherwise the fill layer would fill each open line by itself, in slivers.
  */
 function derivedGeometry(e) {
   const g = e.geometry;
   if (g.type === "LineString" && isAreaWay(e, g.coordinates)) return { type: "Polygon", coordinates: [g.coordinates] };
-  if (g.type !== "GeometryCollection" || !g.geometries?.length || !g.geometries.every(x => x.type === "LineString")) return g;
-  const rings = joinRings(g.geometries.map(x => x.coordinates));
+  if (g.type !== "GeometryCollection" || !g.geometries?.length) return g;
+  const lines = g.geometries.filter(x => x.type === "LineString");
+  if (!lines.length || !g.geometries.every(x => x.type === "LineString" || x.type === "Point")) return g;
+  const rings = joinRings(lines.map(x => x.coordinates));
   if (!rings?.length || !isAreaWay(e, rings[0])) return g;
   const outers = rings.filter(r => !rings.some(o => o !== r && inRing(r[0], o)));
   const polys = outers.map(r => [r]);
@@ -519,6 +523,11 @@ class ResultMap {
       const v = own[k] && typeof own[k] === "object" ? own[k] : base[k];
       try { set[k](v); } catch (e) { this.styleNote(`Front matter ${k}: ${e.message}`); }
     }
+    // MapLibre draws nothing around a zoomed-out globe (it has no space colour, unlike Mapbox's fog), so the
+    // page would show through: on a globe the container takes the sky's colour, and a dark sky is dark space
+    const pick = (k) => own[k] && typeof own[k] === "object" ? own[k] : base[k];
+    const skyColour = pick("sky")?.["sky-color"];
+    m.getContainer().style.background = pick("projection")?.type === "globe" && typeof skyColour === "string" ? skyColour : "";
   }
 
   boxesFC() {
