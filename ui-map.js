@@ -677,12 +677,20 @@ class ResultMap {
     if (s <= n) this.fit([s, w, n, e]);
   }
   /** Applies front matter `options` (center, zoom, bounds, pitch, bearing, roll) before a run. */
+  /** Sets the view from front matter options (none: {}). A tilt, turn or roll that earlier options set and these
+   *  don't give goes back to level and north up, so one example's camera doesn't carry into the next; one the
+   *  user set by hand stays. */
   applyOptions(o) {
-    if (!o || typeof o !== "object") return;
+    if (!o || typeof o !== "object") o = {};
     if (Array.isArray(o.bounds) && o.bounds.length === 4) { const [w, s, e, n] = o.bounds.flat(); this.fit([s, w, n, e], 22); }
     const j = {};
     if (Array.isArray(o.center)) j.center = o.center;
-    for (const k of ["zoom", "pitch", "bearing", "roll"]) if (typeof o[k] === "number") j[k] = o[k];
+    if (typeof o.zoom === "number") j.zoom = o.zoom;
+    for (const k of ["pitch", "bearing", "roll"]) {
+      if (typeof o[k] === "number") j[k] = o[k];
+      else if (this.cameraFromOptions) j[k] = 0;
+    }
+    this.cameraFromOptions = ["pitch", "bearing", "roll"].some(k => typeof o[k] === "number" && o[k] !== 0);
     if (Object.keys(j).length) this.map.jumpTo(j);
   }
   on(ev, fn) { this.map.on(ev, fn); }

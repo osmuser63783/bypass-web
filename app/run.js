@@ -22,10 +22,10 @@ function applyNewOptions(options) {
   const key = queryLoads + " " + JSON.stringify(options ?? null);
   if (key === appliedOptions) return null;
   appliedOptions = key;
-  if (!options || typeof options !== "object") return null;
-  const set = ["center", "zoom", "bounds", "pitch", "bearing", "roll"].filter(k => k in options);
+  const o = options && typeof options === "object" ? options : {};
+  rmap.applyOptions(o);                  // also with none: levels a tilt the last front matter set
+  const set = ["center", "zoom", "bounds", "pitch", "bearing", "roll"].filter(k => k in o);
   if (!set.length) return null;
-  rmap.applyOptions(options);
   return `Map ${set.join(", ")} set by the query's front matter (options): on the first Run and when you change ` +
     "them. After that, Run leaves the map where you put it.";
 }
