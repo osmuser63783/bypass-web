@@ -64,8 +64,8 @@ var EXAMPLES = [
   { group: "Where", name: "Which areas contain the map centre?", q:
     '// is_in: the areas around a point (boundaries, parks, buildings, …)\n[out:json];\nis_in({{center}})->.a;\narea.a[name];\nout tags;' },
   { group: "Relations and parents", name: "Bus routes, their streets and stops", q:
-    '// (r.set) members of relations, (r.set:"role") with a role\n' +
-    '[out:json];\nrel[route=bus]({{bbox}})->.routes;\n(\n  way(r.routes);\n  node(r.routes:"stop");\n  node(r.routes:"platform");\n);\nout geom;' },
+    '// (r.set) members of relations, whatever their role (stops come as stop, platform, platform_entry_only, …)\n' +
+    '[out:json];\nrel[route=bus]({{bbox}})->.routes;\n(\n  way(r.routes);\n  node(r.routes);\n);\nout geom;' },
   { group: "Relations and parents", name: "Parents: roads with traffic signals", q:
     '// way(bn.set): the ways those nodes belong to\n' +
     '[out:json];\nnode[highway=traffic_signals]({{bbox}})->.signals;\nway(bn.signals)[highway];\nout geom;' },
