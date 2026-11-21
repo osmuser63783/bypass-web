@@ -82,7 +82,8 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); o
 @media (prefers-reduced-motion: reduce) { .spinner, #busybar > div { animation-duration: 3s; } }
 /* minmax(0, …) rows and min-height: 0 keep a long query scrolling inside the editor; otherwise the row grows
    with it, and the map (and with it {{bbox}}) grows too */
-main { display: grid; grid-template-columns: minmax(280px, var(--left-w, 42%)) 1fr; grid-template-rows: minmax(0, 1fr); height: calc(100% - 48px); }
+/* the query's share is 38.2% across and, stacked, down: the map and the query are in the golden ratio */
+main { display: grid; grid-template-columns: minmax(280px, var(--left-w, 38.2%)) 1fr; grid-template-rows: minmax(0, 1fr); height: calc(100% - 48px); }
 #left { grid-column: 1; grid-row: 1; } #right { grid-column: 2; grid-row: 1; }
 /* the line between the query and the map is dragged to resize them (app/map.js): an invisible grip over it,
    placed in the query's cell and reaching over the line; it shows the line in the accent colour while used */
@@ -225,7 +226,7 @@ select optgroup { font-weight: 600; }
 }
 /* tablets upright: the editor above a full-width map, instead of a narrow map beside it */
 @media (min-width: 761px) and (max-width: 1100px) and (orientation: portrait) {
-  main { grid-template-columns: 1fr; grid-template-rows: minmax(0, var(--top-h, 38%)) minmax(0, 1fr); height: calc(100dvh - 48px); }
+  main { grid-template-columns: 1fr; grid-template-rows: minmax(0, var(--top-h, 38.2%)) minmax(0, 1fr); height: calc(100dvh - 48px); }
   #left { border-right: 0; border-bottom: 1px solid var(--border); }
   #right { grid-column: 1; grid-row: 2; }
   #split { justify-self: stretch; align-self: end; width: auto; height: 9px; margin: 0 0 -5px; cursor: row-resize; }
