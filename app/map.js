@@ -11,9 +11,37 @@ import { BASEMAPS, DEFAULT_BASEMAP, ResultMap } from "../ui-map.js";
 function savedView() {
   try { const v = JSON.parse(LS.get("view", "")); return v && v.z >= 3 ? v : null; } catch (e) { return null; }
 }
+// a first visit (or a saved view zoomed out past 3) opens on one of these places, picked at random, instead of
+// the whole world (where Run would offer the planet). Each is mapped in detail and on another continent. The map
+// opens zoomed so that all of it lies inside a box FIRST_VIEW_HALF_KM around the place, whatever the screen's
+// size: Run's download for that box is 14–26 MB (planet bundle, November 2026), about zoom 13 on a desktop.
+const FIRST_PLACES = [                   // [lat, lng]
+  [-6.8160, 39.2800],                    // Dar es Salaam, Kariakoo
+  [35.6600, 139.7000],                   // Tokyo, Shibuya
+  [-37.8140, 144.9630],                  // Melbourne, the city centre
+  [45.5230, -73.5800],                   // Montréal, Le Plateau
+  [-34.9050, -56.1850],                  // Montevideo, Centro
+];
+const FIRST_VIEW_HALF_KM = 3;
+const KM_PER_DEGREE = 111.32;            // of latitude, and of longitude at the equator
+const WORLD_PX_AT_ZOOM_0 = 512;          // MapLibre draws the world 512 px wide (and 512 px tall, in Mercator) at zoom 0
+const NO_SIZE_ZOOM = 13;                 // a page opened with no size yet (log2(0) would zoom out to the world)
+const mercY = lat => Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360));   // radians; the world is 2π tall
+/** The zoom at which the whole map element fits in a box halfKm around [lat, lng]. */
+function zoomInside([lat, lng], halfKm, el) {
+  const wPx = el.clientWidth || window.innerWidth, hPx = el.clientHeight || window.innerHeight;
+  if (!(wPx > 0 && hPx > 0)) return NO_SIZE_ZOOM;
+  const dLat = halfKm / KM_PER_DEGREE, dLng = dLat / Math.cos(lat * Math.PI / 180);
+  const zx = Math.log2(wPx / WORLD_PX_AT_ZOOM_0 * 360 / (2 * dLng));
+  const zy = Math.log2(hPx / WORLD_PX_AT_ZOOM_0 * 2 * Math.PI / (mercY(lat + dLat) - mercY(lat - dLat)));
+  return Math.max(zx, zy);
+}
 const sv = savedView();
-const rmap = new ResultMap(document.getElementById("map"), {
-  basemap: LS.get("basemap", DEFAULT_BASEMAP), center: sv ? [sv.lat, sv.lng] : [55.9533, -3.1883], zoom: sv ? sv.z : 14,
+const mapEl = document.getElementById("map");
+const firstPlace = FIRST_PLACES[Math.floor(Math.random() * FIRST_PLACES.length)];
+const first = sv ? null : { center: firstPlace, zoom: zoomInside(firstPlace, FIRST_VIEW_HALF_KM, mapEl) };
+const rmap = new ResultMap(mapEl, {
+  basemap: LS.get("basemap", DEFAULT_BASEMAP), center: sv ? [sv.lat, sv.lng] : first.center, zoom: sv ? sv.z : first.zoom,
   onError: (m) => { if (!/Failed to fetch|AbortError/.test(m)) console.warn("map:", m); },
   onStyleError: (m) => addNote(m),
   onAreaClick: (id, name) => { if (!running && dl.ov.hidden) openLibrary(id, name); },
