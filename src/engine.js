@@ -240,7 +240,8 @@ export class Engine {
    *  resolver): `a.gcat()` concatenates in that order. Cached per set while it's unchanged. */
   resolver(ctx) {
     ctx.ordered ??= new Map();
-    return (name) => {
+    ctx.setcalls ??= new Map();                      // memo of set.f(…) results (expr.js evaluate)
+    const r = (name) => {
       const set = ctx.sets.get(name) ?? new Set();
       let hit = ctx.ordered.get(name);
       if (!hit || hit.set !== set || hit.size !== set.size) {
@@ -249,6 +250,8 @@ export class Engine {
       }
       return [hit.views, ctx.forvals.get(name) ?? (name === '_' ? ctx.val : '')];
     };
+    r.memo = ctx.setcalls;
+    return r;
   }
 
   /** Overpass's internal set order: by type, then storage index, then id (engine.py _storage_order). */

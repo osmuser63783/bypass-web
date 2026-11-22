@@ -110,7 +110,7 @@ export class Geocoder {
       type === 2 ? 0 : 1, e.idOf(r)];
   }
 
-  /** "Leith, Edinburgh": candidates for the first part that lie in an area of each further part. */
+  /** "Kreuzberg, Berlin": candidates for the first part that lie in an area of each further part. */
   qualified(instr) {
     const parts = instr.split(',').map(p => p.trim()).filter(Boolean);
     if (!parts.length) return [];

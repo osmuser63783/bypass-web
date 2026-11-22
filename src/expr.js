@@ -448,6 +448,23 @@ function hasGeneric(ast) {
   return ast.some((x, i) => i > 0 && Array.isArray(x) && (typeof x[0] === 'string' ? hasGeneric(x) : x.some(hasGeneric)));
 }
 
+/**
+ * Whether a set.f(…) call's result depends only on the set's members and value (expr.py _memoizable): no other
+ * set call and no .val in its arguments. It's evaluated without an element, so (if: … == pk.max(…)) reads the
+ * set once, not once per element (that was quadratic). An entry is used only while the set's ordered member
+ * list, rebuilt when the set changes, is the same.
+ */
+const MEMO_OK = new WeakMap();
+function memoizable(ast) {
+  let ok = MEMO_OK.get(ast);
+  if (ok === undefined) {
+    const walk = (x) => !Array.isArray(x) || ((x[0] !== 'setcall' && x[0] !== 'val') && x.every(walk));
+    ok = ast[3].every(walk);
+    MEMO_OK.set(ast, ok);
+  }
+  return ok;
+}
+
 export function evaluate(ast, el, group = null, val = '', sets = null) {
   switch (ast[0]) {
     case 'lit': return ast[1];
@@ -459,7 +476,13 @@ export function evaluate(ast, el, group = null, val = '', sets = null) {
     case 'setcall': {
       if (!sets) throw new Unsupported(`${ast[1]}.${ast[2]}(): set-qualified aggregates need a query context`);
       const [members, v] = ast[1] !== null ? sets(ast[1]) : [[], ''];
-      return call(ast[2], ast[3], null, members, v, sets);
+      const memo = ast[1] !== null ? sets.memo : undefined;
+      if (!memo || !memoizable(ast, memo)) return call(ast[2], ast[3], null, members, v, sets);
+      const hit = memo.get(ast);
+      if (hit && hit.members === members && hit.v === v) return hit.res;
+      const res = call(ast[2], ast[3], null, members, v, sets);
+      if (typeof res === 'string') memo.set(ast, { members, v, res });
+      return res;
     }
     case 'tag': {
       const key = evaluate(ast[1], el, group, val, sets);

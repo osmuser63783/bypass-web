@@ -2903,6 +2903,23 @@ function hasGeneric(ast) {
   return ast.some((x, i) => i > 0 && Array.isArray(x) && (typeof x[0] === 'string' ? hasGeneric(x) : x.some(hasGeneric)));
 }
 
+/**
+ * Whether a set.f(…) call's result depends only on the set's members and value (expr.py _memoizable): no other
+ * set call and no .val in its arguments. It's evaluated without an element, so (if: … == pk.max(…)) reads the
+ * set once, not once per element (that was quadratic). An entry is used only while the set's ordered member
+ * list, rebuilt when the set changes, is the same.
+ */
+const MEMO_OK = new WeakMap();
+function memoizable(ast) {
+  let ok = MEMO_OK.get(ast);
+  if (ok === undefined) {
+    const walk = (x) => !Array.isArray(x) || ((x[0] !== 'setcall' && x[0] !== 'val') && x.every(walk));
+    ok = ast[3].every(walk);
+    MEMO_OK.set(ast, ok);
+  }
+  return ok;
+}
+
 function evaluate(ast, el, group = null, val = '', sets = null) {
   switch (ast[0]) {
     case 'lit': return ast[1];
@@ -2914,7 +2931,13 @@ function evaluate(ast, el, group = null, val = '', sets = null) {
     case 'setcall': {
       if (!sets) throw new Unsupported(`${ast[1]}.${ast[2]}(): set-qualified aggregates need a query context`);
       const [members, v] = ast[1] !== null ? sets(ast[1]) : [[], ''];
-      return call(ast[2], ast[3], null, members, v, sets);
+      const memo = ast[1] !== null ? sets.memo : undefined;
+      if (!memo || !memoizable(ast, memo)) return call(ast[2], ast[3], null, members, v, sets);
+      const hit = memo.get(ast);
+      if (hit && hit.members === members && hit.v === v) return hit.res;
+      const res = call(ast[2], ast[3], null, members, v, sets);
+      if (typeof res === 'string') memo.set(ast, { members, v, res });
+      return res;
     }
     case 'tag': {
       const key = evaluate(ast[1], el, group, val, sets);
@@ -5882,7 +5905,8 @@ class Engine {
    *  resolver): `a.gcat()` concatenates in that order. Cached per set while it's unchanged. */
   resolver(ctx) {
     ctx.ordered ??= new Map();
-    return (name) => {
+    ctx.setcalls ??= new Map();                      // memo of set.f(…) results (expr.js evaluate)
+    const r = (name) => {
       const set = ctx.sets.get(name) ?? new Set();
       let hit = ctx.ordered.get(name);
       if (!hit || hit.set !== set || hit.size !== set.size) {
@@ -5891,6 +5915,8 @@ class Engine {
       }
       return [hit.views, ctx.forvals.get(name) ?? (name === '_' ? ctx.val : '')];
     };
+    r.memo = ctx.setcalls;
+    return r;
   }
 
   /** Overpass's internal set order: by type, then storage index, then id (engine.py _storage_order). */
@@ -6369,7 +6395,7 @@ class Geocoder {
       type === 2 ? 0 : 1, e.idOf(r)];
   }
 
-  /** "Leith, Edinburgh": candidates for the first part that lie in an area of each further part. */
+  /** "Kreuzberg, Berlin": candidates for the first part that lie in an area of each further part. */
   qualified(instr) {
     const parts = instr.split(',').map(p => p.trim()).filter(Boolean);
     if (!parts.length) return [];
