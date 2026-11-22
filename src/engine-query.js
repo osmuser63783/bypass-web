@@ -9,6 +9,7 @@ import { RuntimeQLError, Unsupported } from './errors.js';
 import { evaluate, truthy } from './expr.js';
 import { featureMeetsBox, featuresInBoxEstimate, forEachInBox } from './spatial.js';
 import { latFromY, lonFromX, xFromLon, yFromLat } from './bundle.js';
+import { WORLD_WIDTH, bboxParts, lonSpans, unwrapped } from './antimeridian.js';
 import { typeBegin, typeEnd } from './store.js';
 
 export class QueryMethods {
@@ -161,23 +162,34 @@ export class QueryMethods {
   spatialTest(flt, ctx) {
     if (flt.kind === 'inArea' || flt.kind === 'areaIds') return this.areaTest(flt, ctx);
     if (flt.kind === 'poly') {                       // (poly:"lat lon …"): outlines touching an even-odd polygon
-      const ring = flt.coords.map(([la, lo]) => [xFromLon(lo), yFromLat(la)]);
+      // edges across the 180° meridian go the short way (Overpass's rule): the ring is unwrapped past ±180°, and
+      // tested together with its copy one world width over, which covers the other side
+      const coords = unwrapped(flt.coords) ?? flt.coords;
+      const ring = coords.map(([la, lo]) => [xFromLon(lo), yFromLat(la)]);
       if (ring[0][0] !== ring[ring.length - 1][0] || ring[0][1] !== ring[ring.length - 1][1]) ring.push(ring[0]);
       if (ring.length < 4) return { box: null, test: () => false, empty: true };
-      const poly = new PolygonArea([ring]);
-      return { box: poly.box, test: (r) => {
+      const xs = ring.map(p => p[0]), shift = Math.max(...xs) > xFromLon(180) ? -WORLD_WIDTH : Math.min(...xs) < xFromLon(-180) ? WORLD_WIDTH : 0;
+      const polys = [new PolygonArea([ring])];
+      if (shift) polys.push(new PolygonArea([ring.map(([x, y]) => [x + shift, y])]));
+      const misses = (b, pb) => b.maxX < pb.minX || b.minX > pb.maxX || b.maxY < pb.minY || b.minY > pb.maxY;
+      return { box: shift ? null : polys[0].box, test: (r) => {
         const b = this.box(r);
-        if (b && (b.maxX < poly.box.minX || b.minX > poly.box.maxX || b.maxY < poly.box.minY || b.minY > poly.box.maxY)) return false;
-        return this.parts(r).some(q => (q.n === 1 && !q.closed ? poly.pointPos(px(q, 0), py(q, 0)) !== OUTSIDE : poly.lineMeets(partPoints(q))));
+        return polys.some(poly => !(b && misses(b, poly.box)) &&
+          this.parts(r).some(q => (q.n === 1 && !q.closed ? poly.pointPos(px(q, 0), py(q, 0)) !== OUTSIDE : poly.lineMeets(partPoints(q)))));
       } };
     }
     if (flt.kind === 'bbox') {
-      const xa = xFromLon(flt.w), xb = xFromLon(flt.e), ya = yFromLat(flt.s), yb = yFromLat(flt.n);
-      const box = { minX: Math.min(xa, xb), maxX: Math.max(xa, xb), minY: Math.min(ya, yb), maxY: Math.max(ya, yb) };
-      return { box, test: (r) => {
+      // west > east: the box across the 180° meridian, two boxes (as Overpass); then no single lead box
+      const boxes = bboxParts(flt.s, flt.w, flt.n, flt.e).map(([s, w, n, e]) => {
+        const xa = xFromLon(w), xb = xFromLon(e), ya = yFromLat(s), yb = yFromLat(n);
+        return { minX: Math.min(xa, xb), maxX: Math.max(xa, xb), minY: Math.min(ya, yb), maxY: Math.max(ya, yb) };
+      });
+      return { box: boxes.length === 1 ? boxes[0] : null, test: (r) => {
         const b = this.box(r);
-        if (b && (b.maxX < box.minX || b.minX > box.maxX || b.maxY < box.minY || b.minY > box.maxY)) return false;
-        for (const q of this.parts(r)) if (partMeetsBox(q, box)) return true;
+        for (const box of boxes) {
+          if (b && (b.maxX < box.minX || b.minX > box.maxX || b.maxY < box.minY || b.minY > box.maxY)) continue;
+          for (const q of this.parts(r)) if (partMeetsBox(q, box)) return true;
+        }
         return false;
       } };
     }
@@ -216,13 +228,18 @@ export class QueryMethods {
     const ca = (la) => Math.floor(la / cellDeg), cb = (lo) => Math.floor(lo * K / cellDeg);
     const CK = 4194304;                                    // |cb| < 1.8e6 for lon within ±180
     const grid = new Map();
-    const put = (e, la0, lo0, la1, lo1) => {
-      for (let i = ca(la0), i1 = ca(la1); i <= i1; i++) for (let j = cb(lo0), j1 = cb(lo1); j <= j1; j++) {
-        const c = i * CK + j; let l = grid.get(c); if (!l) grid.set(c, l = []); l.push(e);
+    // longitudes near the 180° meridian are filed on both sides of it, so cells across it meet (lonSpans)
+    const reach = 2 * cellDeg / K;
+    const put = (e, la0, lo0, la1, lo1, crossing) => {
+      for (const [l0, l1] of lonSpans(lo0, lo1, crossing, reach)) {
+        for (let i = ca(la0), i1 = ca(la1); i <= i1; i++) for (let j = cb(l0), j1 = cb(l1); j <= j1; j++) {
+          const c = i * CK + j; let l = grid.get(c); if (!l) grid.set(c, l = []); l.push(e);
+        }
       }
     };
-    pts.forEach((p, k) => put(k, p[0], p[1], p[0], p[1]));
-    segs.forEach(([a, b], k) => put(-1 - k, Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])));
+    const crossesMeridian = (a, b) => Math.abs(a[1] - b[1]) > 180;
+    pts.forEach((p, k) => put(k, p[0], p[1], p[0], p[1], false));
+    segs.forEach(([a, b], k) => put(-1 - k, Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1]), crossesMeridian(a, b)));
     const pStamp = new Int32Array(pts.length), sStamp = new Int32Array(segs.length);
     let stamp = 0;
     const nearPs = [], nearSs = [];
@@ -235,10 +252,11 @@ export class QueryMethods {
       return false;
     };
     /** Fills nearPs / nearSs with the sources around a lat/lon box. */
-    const near = (la0, lo0, la1, lo1) => {
+    const near = (la0, lo0, la1, lo1, crossing = false) => {
       if (++stamp === 2 ** 31 - 1) { pStamp.fill(0); sStamp.fill(0); stamp = 1; }
       nearPs.length = 0; nearSs.length = 0;
-      for (let i = ca(la0) - 1, i1 = ca(la1) + 1; i <= i1; i++) for (let j = cb(lo0) - 1, j1 = cb(lo1) + 1; j <= j1; j++) {
+      for (const [l0, l1] of lonSpans(lo0, lo1, crossing, 0))
+      for (let i = ca(la0) - 1, i1 = ca(la1) + 1; i <= i1; i++) for (let j = cb(l0) - 1, j1 = cb(l1) + 1; j <= j1; j++) {
         const l = grid.get(i * CK + j);
         if (l) for (const e of l) {
           if (e >= 0) { if (pStamp[e] !== stamp) { pStamp[e] = stamp; nearPs.push(e); } }
@@ -253,7 +271,9 @@ export class QueryMethods {
     let minLat = Infinity, maxLat = -Infinity, minLon = Infinity, maxLon = -Infinity;
     for (const [la, lo] of pts) { minLat = Math.min(minLat, la); maxLat = Math.max(maxLat, la); minLon = Math.min(minLon, lo); maxLon = Math.max(maxLon, lo); }
     const dLat = (r * 1.3 + 50) / 111000, dLon = dLat / Math.max(Math.cos(Math.max(Math.abs(minLat), Math.abs(maxLat)) * Math.PI / 180), 0.01);
-    const box = { minX: xFromLon(minLon - dLon), maxX: xFromLon(maxLon + dLon), minY: yFromLat(minLat - dLat), maxY: yFromLat(maxLat + dLat) };
+    // past ±180° the box takes the whole width: candidates just across the meridian must pass it
+    const wide = minLon - dLon < -180 || maxLon + dLon > 180;
+    const box = { minX: xFromLon(wide ? -180 : minLon - dLon), maxX: xFromLon(wide ? 180 : maxLon + dLon), minY: yFromLat(minLat - dLat), maxY: yFromLat(maxLat + dLat) };
 
     const nearSegment = (p, a, b) => {
       const lim = Math.sqrt(gcd(a[0], a[1], b[0], b[1]) ** 2 + r * r);
@@ -274,7 +294,7 @@ export class QueryMethods {
     const segmentInside = (a, b) => {
       const pa = cartesian(a[0], a[1]), pb = cartesian(b[0], b[1]);
       const norm = cross(pa, pb);
-      near(Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1]));
+      near(Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1]), crossesMeridian(a, b));
       for (const k of nearPs) {
         if (lineDistance(norm, pcart[k]) <= r && nearSegment(pts[k], a, b)) return true;
       }

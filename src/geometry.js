@@ -478,9 +478,16 @@ function bisectLeft(a, v) { let lo = 0, hi = a.length; while (lo < hi) { const m
 
 function splitSegments(segs, gaps, spi) {
   // std::map iteration: keys inserted during the loop are visited if they sort after the current one
-  const nextKey = (after) => { let best = null; for (const k of spi.keys()) if ((after === null || k > after) && (best === null || k < best)) best = k; return best; };
-  let key = nextKey(null);
-  while (key !== null) { splitOne(segs, gaps, spi, key); key = nextKey(key); }
+  // keys are only ever added: a sorted list, sorted again when some were, visits them in std::map order
+  // (scanning every key for the next one was quadratic: geometry.py _split_segments)
+  const sortedKeys = () => [...spi.keys()].sort((x, y) => (x < y ? -1 : x > y ? 1 : 0));
+  let order = sortedKeys(), i = 0;
+  while (i < order.length) {
+    const key = order[i], n = spi.size;
+    splitOne(segs, gaps, spi, key);
+    if (spi.size !== n) { order = sortedKeys(); i = order.findIndex((k) => k > key); if (i < 0) i = order.length; }
+    else i++;
+  }
 }
 
 function splitOne(segs, gaps, spi, key) {
@@ -552,12 +559,22 @@ function collectDivertions(segs, key, lst, divs) {
   }
 }
 
+// assemble_linestrings. Where an odd number of segment ends meet (a ring closing one ulp off its start after a
+// +-360 degree round trip, so crossing itself there), the C++ reads past a vector and a divertion can stay
+// unset (undefined behaviour). Here an unset divertion ends the line, and the search stops when no unused one
+// is left: Overpass's ring point for point on a hull from the Caspian to Chukotka (geometry.py _assemble).
 function assemble(segs, divs, out) {
   let pos = 0;
   let count = 0;
   for (let i = 0; i < divs.length; i += 2) if (divs[i + 1][0] === UMAX) count++;
-  while (count < segs.length) {
-    while (divs[2 * pos][0] === UMAX) { pos++; if (pos === segs.length - 1) pos = 0; }
+  let idle = 0;                                  // positions passed since a divertion was last used
+  while (count < segs.length && idle <= segs.length) {
+    let tried = 0;
+    while (divs[2 * pos][0] === UMAX) {
+      pos++; if (pos >= segs.length - 1) pos = 0;
+      if (++tried > segs.length) return;
+    }
+    const before = count;
     const cur = [];
     out.push(cur);
     let d = 1;
@@ -566,13 +583,15 @@ function assemble(segs, divs, out) {
       else if (!cur.length || !epsEqual(segs[pos], cur[cur.length - 1])) cur.push(segs[pos]);
       const oldI = 2 * pos + d;
       const dv = divs[2 * pos + Math.floor((3 * d - 1) / 2)];
-      d = dv[1] - dv[0];
-      pos = dv[0];
       count++;
       divs[oldI] = [UMAX, divs[oldI][1]];
+      if (dv[0] === UMAX) break;                 // unset: see above
+      d = dv[1] - dv[0];
+      pos = dv[0];
     }
+    idle = count === before ? idle + tried + 1 : 0;
     pos++;
-    if (pos === segs.length - 1) pos = 0;
+    if (pos >= segs.length - 1) pos = 0;
     if (cur.length <= 2) out.pop(); else cur.push(cur[0]);
   }
 }

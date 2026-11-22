@@ -4,7 +4,7 @@
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { readdirSync } from 'node:fs';
 // dependencies first; every module in src/ except the worker (it runs the page's storage, not the engine) must be listed
-const order = ['errors.js', 'text.js', 'bundle.js', 'tes.js', 'store.js', 'spatial.js', 'ovindex.js', 'areas.js', 'geometry.js', 'expr.js',
+const order = ['errors.js', 'text.js', 'bundle.js', 'tes.js', 'store.js', 'spatial.js', 'antimeridian.js', 'ovindex.js', 'areas.js', 'geometry.js', 'expr.js',
   'localize.js', 'parse.js', 'engine-base.js', 'engine-query.js', 'engine-areas.js', 'engine-recurse.js', 'engine-make.js',
   'engine-output.js', 'engine.js', 'render.js', 'turbo.js', 'geocode.js'];
 const NOT_BUNDLED = ['worker.js', 'library.js'];
