@@ -36,6 +36,7 @@
   --accent: #2563eb; --accent-text: #ffffff; --warn-bg: #fff6e0; --warn: #8a5a00;
   --err-bg: #fdecec; --err: #a12323; --ok: #18794e; --code-bg: #fbfcfd;
   --kw: #7c3aed; --str: #0f766e; --num: #b45309; --cmt: #8a94a3; --op: #be185d;
+  --link: #1d4ed8; color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
@@ -43,11 +44,25 @@
     --accent: #4f8cff; --accent-text: #0b0e12; --warn-bg: #2d2412; --warn: #f0c060;
     --err-bg: #2e1616; --err: #ff9a9a; --ok: #5fd39a; --code-bg: #141920;
     --kw: #c4a5ff; --str: #5eead4; --num: #fbbf24; --cmt: #6b7686; --op: #f472b6;
+    --link: #8ab4ff; color-scheme: dark;     /* scrollbars, checkboxes and dropdown lists follow */
   }
 }
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
 body { background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+/* links: one colour per theme (browsers' default blue is meant for white pages and vanishes on dark ones) */
+a, a:visited { color: var(--link); }
+/* MapLibre's controls are white; in dark mode they follow the page's panels */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .maplibregl-ctrl-group { background: var(--panel); box-shadow: 0 0 0 1px var(--border); }
+  :root:not([data-theme="light"]) .maplibregl-ctrl-group button + button { border-top-color: var(--border); }
+  :root:not([data-theme="light"]) .maplibregl-ctrl button .maplibregl-ctrl-icon { filter: invert(1); }
+  :root:not([data-theme="light"]) .maplibregl-ctrl button:not(:disabled):hover { background-color: rgb(255 255 255 / 8%); }
+  :root:not([data-theme="light"]) .maplibregl-ctrl-attrib, :root:not([data-theme="light"]) .maplibregl-ctrl-attrib.maplibregl-compact { background: rgb(24 29 36 / 85%); color: var(--muted); }
+  :root:not([data-theme="light"]) .maplibregl-ctrl-attrib a { color: var(--text); }
+  :root:not([data-theme="light"]) .maplibregl-ctrl-attrib-button { filter: invert(1); }
+  :root:not([data-theme="light"]) .maplibregl-ctrl-scale { background: rgb(24 29 36 / 80%); color: var(--text); border-color: var(--text); }
+}
 header { height: 48px; display: flex; align-items: center; gap: 12px; padding: 0 14px;
   border-bottom: 1px solid var(--border); background: var(--panel); }
 header h1 { font-size: 16px; margin: 0; font-weight: 650; letter-spacing: .2px; }
