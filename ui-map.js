@@ -163,6 +163,54 @@ function splitFrontMatter(text) {
   return { config, query: "\n".repeat(m[0].split("\n").length - 1) + text.slice(m[0].length) };
 }
 
+// ---- the map view in a share link: Overpass Turbo's C=<lat>;<lon>;<zoom> (a whole zoom), which Turbo opens too,
+// and Bypass's own camera=<zoom>;<bearing>;<pitch>[;<roll>] (the exact zoom), so a turned or tilted view opens as shared
+const LINK_COORD_DIGITS = 5;             // about 1 m
+const LINK_ZOOM_DIGITS = 2, LINK_ANGLE_DIGITS = 1;
+const LINK_DEFAULT_ZOOM = 14;            // a C without a zoom
+/** The link parameters for a view from ResultMap.view(), as { C, camera }. */
+function viewLinkParams(v) {
+  const cam = [v.zoom.toFixed(LINK_ZOOM_DIGITS), v.bearing.toFixed(LINK_ANGLE_DIGITS), v.pitch.toFixed(LINK_ANGLE_DIGITS)];
+  if (Number(v.roll.toFixed(LINK_ANGLE_DIGITS))) cam.push(v.roll.toFixed(LINK_ANGLE_DIGITS));
+  return { C: `${v.center[0].toFixed(LINK_COORD_DIGITS)};${v.center[1].toFixed(LINK_COORD_DIGITS)};${Math.round(v.zoom)}`,
+           camera: cam.map(n => String(Number(n) || 0)).join(";") };        // 15.5;0;60, not 15.50;-0.0;60.0
+}
+/** A link's view (URLSearchParams with C, and camera if Bypass made it) as { lat, lon, zoom, camera }, or null. */
+function viewFromLink(q) {
+  if (!q.has("C")) return null;
+  const [lat, lon, z] = q.get("C").split(";").map(Number);
+  if (!isFinite(lat) || !isFinite(lon)) return null;
+  const [cz, bearing, pitch, roll] = (q.get("camera") ?? "").split(";").map(x => x === "" ? NaN : Number(x));
+  const camera = Object.fromEntries(Object.entries({ bearing, pitch, roll }).filter(([, n]) => isFinite(n)));
+  return { lat, lon, zoom: isFinite(cz) ? cz : isFinite(z) ? z : LINK_DEFAULT_ZOOM, camera };
+}
+
+const FM_DATA_URL = "an address inside the query (data:)";
+const FM_FETCHED = new Set(["http:", "https:", "ws:", "wss:"]);
+const FM_EMBEDDED_URL = /\b(?:https?|wss?|data):[^\s"'<>]*/gi;      // inside a string, e.g. pmtiles://https://…
+/** The hosts one front matter string would make the browser contact, as its URL parser reads it: relative to `page`
+ *  (so //host and \\host count), with tabs and newlines dropped. */
+function urlHosts(s, page) {
+  const clean = s.replace(/[\t\n\r]/g, "");
+  return [clean.trim(), ...(clean.match(FM_EMBEDDED_URL) || [])].map(u => {
+    let url; try { url = new URL(u, page); } catch (e) { return null; }
+    return url.protocol === "data:" ? FM_DATA_URL : FM_FETCHED.has(url.protocol) ? url.host : null;
+  }).filter(Boolean);
+}
+/** The hosts other than the page's own that a query's front matter would make the browser contact (styles,
+ *  sources, tiles, icons), from every string in it; [] if none or if it doesn't parse (it then doesn't run). */
+function frontMatterHosts(text, page = location.href) {
+  let config;
+  try { config = splitFrontMatter(text).config; } catch (e) { return []; }
+  const own = new URL(page).host, hosts = new Set();
+  const walk = (v) => {
+    if (typeof v === "string") urlHosts(v, page).forEach(h => { if (h !== own) hosts.add(h); });
+    else if (v && typeof v === "object") Object.values(v).forEach(walk);
+  };
+  walk(config);
+  return [...hosts];
+}
+
 // Paint or layout? Ultra lets layers list both at the top level and sorts them (MapLibre style spec).
 const LAYOUT_ALWAYS = new Set(["visibility", "line-cap", "line-join", "line-miter-limit", "line-round-limit", "line-sort-key",
   "fill-sort-key", "circle-sort-key"]);
@@ -660,14 +708,17 @@ class ResultMap {
     else this.apply();
   }
 
-  /** { bbox: [s, w, n, e], center: [lat, lon], zoom } of the visible map, or null while it has no size. */
+  /** { bbox: [s, w, n, e], center: [lat, lon], zoom, bearing, pitch, roll } of the visible map, or null while it
+   *  has no size. */
   view() {
     const c = this.map.getCanvas();
     if (!c.clientWidth || !c.clientHeight) return null;
-    const b = this.map.getBounds(), ce = this.map.getCenter();
-    return { bbox: [b.getSouth(), b.getWest(), b.getNorth(), b.getEast()], center: [ce.lat, ce.lng], zoom: this.map.getZoom() };
+    const b = this.map.getBounds(), ce = this.map.getCenter(), m = this.map;
+    return { bbox: [b.getSouth(), b.getWest(), b.getNorth(), b.getEast()], center: [ce.lat, ce.lng], zoom: m.getZoom(),
+      bearing: m.getBearing(), pitch: m.getPitch(), roll: m.getRoll() };
   }
-  setView(lat, lon, zoom) { this.map.jumpTo({ center: [lon, lat], zoom }); }
+  /** `camera`: { bearing, pitch, roll }, each optional (one left out stays as it is). */
+  setView(lat, lon, zoom, camera = {}) { this.map.jumpTo({ center: [lon, lat], zoom, ...camera }); }
   /** bbox = [s, w, n, e] */
   fit(bbox, maxZoom = 18) { const [s, w, n, e] = bbox; this.map.fitBounds([[w, s], [e, n]], { padding: 24, maxZoom, duration: 0 }); }
   fitResults() {
@@ -698,8 +749,8 @@ class ResultMap {
 
 // everything, for both pages: Bypass Web imports what it uses, the server page's ui-map-bridge.js all of it
 export { AREA_HIT_PX, AREA_KEYS, ATTRIBUTION_DELAY_MS, ATTRIBUTION_SKIP, attributionNodes, BASEMAPS, basemapSlots,
-  C, colour, DEFAULT_BASEMAP, DEFAULT_LAYERS, derivedGeometry, edgeMidpoint, EMPTY_FC, fmSourceId, GLYPHS, inRing,
+  C, colour, DEFAULT_BASEMAP, DEFAULT_LAYERS, derivedGeometry, edgeMidpoint, EMPTY_FC, fmSourceId, frontMatterHosts, GLYPHS, inRing,
   insideRing, isAreaWay, joinRings, LABEL_CHAR_PX, LABEL_HALF_HEIGHT_PX, LAYER_KEYS, LAYOUT_ALWAYS, link, ll,
   MAPLIBRE_LINK, normalizeLayer, OFM_ATTR, OSM_ATTR, OWN, PAINT_SYMBOL, relationPolygon, ResultMap,
   SafeAttribution, sameP, SEL_COLOUR, SELECT_LAYERS, SLOT_OF_TYPE, splitFrontMatter, SRC, toGeoJSON,
-  withSelectedColour, WORLD_RING };
+  viewFromLink, viewLinkParams, withSelectedColour, WORLD_RING };

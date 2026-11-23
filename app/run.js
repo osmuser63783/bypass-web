@@ -17,6 +17,20 @@ let running = false, busyTimer = null;
 // Run of a query opened in the editor (an example, a saved query, a link) or after they were edited. Other Runs
 // leave the map as the user set it. Overpass Ultra applies them only when the page loads.
 let appliedOptions = null;               // the options last applied, as JSON, with the query load they came with
+// A shared link's view (C and camera) is the view its sender had: the first Run of its query keeps it, without the
+// front matter's options or zoom to data. Its options apply once they're edited, like any other Run's.
+let linkViewLoad = null, linkViewNote = null;
+const VIEW_OPTIONS = ["center", "zoom", "bounds", "pitch", "bearing", "roll"];
+/** Called by share.js when a link set the map view, with the query now in the editor. */
+function keepLinkView(text) {
+  let options = null;
+  try { options = splitFrontMatter(text).config?.options ?? null; } catch (e) { /* the Run shows the error */ }
+  appliedOptions = queryLoads + " " + JSON.stringify(options);
+  linkViewLoad = queryLoads;
+  const set = options && typeof options === "object" ? VIEW_OPTIONS.filter(k => k in options) : [];
+  linkViewNote = set.length ? `The map shows the view the link was shared with, not the front matter's ${set.join(", ")} ` +
+    "(options): they apply when you change them." : null;
+}
 /** Applies the front matter's view options if they're new; returns a note saying so, or null. */
 function applyNewOptions(options) {
   const key = queryLoads + " " + JSON.stringify(options ?? null);
@@ -24,7 +38,7 @@ function applyNewOptions(options) {
   appliedOptions = key;
   const o = options && typeof options === "object" ? options : {};
   rmap.applyOptions(o);                  // also with none: levels a tilt the last front matter set
-  const set = ["center", "zoom", "bounds", "pitch", "bearing", "roll"].filter(k => k in o);
+  const set = VIEW_OPTIONS.filter(k => k in o);
   if (!set.length) return null;
   return `Map ${set.join(", ")} set by the query's front matter (options): on the first Run and when you change ` +
     "them. After that, Run leaves the map where you put it.";
@@ -109,12 +123,15 @@ async function run({ live = null } = {}) {
   hideBusy(); setRunning(false);
   const total = Math.round(performance.now() - t0);
   setLast(res);
+  const keepView = !live && linkViewLoad === queryLoads;
+  if (!live) linkViewLoad = null;
   const notes = [...res.notes];
   if (optionsNote) notes.push(optionsNote);
+  if (keepView && linkViewNote) notes.push(linkViewNote);
   const usesView = lastRun.bbox || lastRun.center;
   const outside = usesView && v.bbox && !viewCovered(v.bbox);
   const n = res.elements.length;
-  const drawn = draw(res.elements, fm.config, { fit: !live });
+  const drawn = draw(res.elements, fm.config, { fit: !live && !keepView, rerun: !!live });
   const ignored = FM_IGNORED.filter(k => fm.config && k in fm.config);
   if (ignored.length) notes.push(`Front matter ${ignored.join(", ")}: not used here (the query runs in this tab, on the saved area).`);
   const nOut = res.elements.filter(e => outsideCoverage(e) === true).length;
@@ -234,4 +251,4 @@ function showNotes(notes, expanded) {
   badge((notes || []).length);
 }
 
-export { addNote, lastView, noteView, run, runBtn, running };
+export { addNote, keepLinkView, lastView, noteView, run, runBtn, running };

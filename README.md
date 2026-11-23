@@ -69,6 +69,7 @@ so edits show on reload.
 
 ```bash
 node test/examples.mjs <bundle.gob>   # the page's examples, on a bundle file
+node test/share-links.mjs             # share links keep the front matter and camera; R's check lists every host
 ```
 
 - **Hosting it:** `node tools-release.mjs` writes `site/`, the folder to upload to any static host. Its files

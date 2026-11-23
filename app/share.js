@@ -4,38 +4,33 @@
 import { $, flash, setStatus } from "./core.js";
 import { cm, TOUCH } from "./editor.js";
 import { info, rmap } from "./map.js";
-import { run } from "./run.js";
+import { keepLinkView, run } from "./run.js";
 import { cleanGeoJSON, COMAPS_MAX_POINTS, comapsLink, downloadText, josmLoad, last, osmIds, pointOf, RESULT_EXT,
   tableCSV, tableOf } from "./results.js";
-import { splitFrontMatter } from "../ui-map.js";
+import { frontMatterHosts, viewFromLink, viewLinkParams } from "../ui-map.js";
 
-// ---- share links: Overpass Turbo's parameters, #Q=<query>&C=<lat>;<lon>;<zoom>[&R] (R: run at once), but in
-// the fragment, which browsers never send to the server: the host's logs don't get the query or the place
+// ---- share links: Overpass Turbo's parameters, #Q=<query>&C=<lat>;<lon>;<zoom>[&R] (R: run at once), plus
+// &camera= (the exact zoom, bearing, pitch and roll: ui-map.js viewLinkParams), but in the fragment, which
+// browsers never send to the server: the host's logs don't get the query or the place
 function shareLink() {
   const v = rmap.view(), u = new URL(location.href.split(/[?#]/)[0]), p = new URLSearchParams();
   p.set("Q", cm.getValue());
-  if (v) p.set("C", `${v.center[0].toFixed(5)};${v.center[1].toFixed(5)};${Math.round(v.zoom)}`);
+  if (v) for (const [k, val] of Object.entries(viewLinkParams(v))) p.set(k, val);
   u.hash = p.toString();
   return u.toString();
 }
 let runOnOpen = false, linkView = false, linkHold = null;
 /** Whether a link asked to run on opening; only the first caller gets true (areas.js and start.js ask). */
 function takeRunOnOpen() { const r = runOnOpen; runOnOpen = false; return r; }
-/** The hosts a query's front matter would make the browser contact (styles, sources, icons); [] if none. */
-function frontMatterHosts(text) {
-  let config = null;
-  try { config = splitFrontMatter(text).config; } catch (e) { return []; }
-  const urls = config ? JSON.stringify(config).match(/\b(?:https?|data):[^"\s]+/gi) || [] : [];
-  return [...new Set(urls.map(u => { if (/^data:/i.test(u)) return "an address inside the query (data:)"; try { return new URL(u).host; } catch (e) { return u.slice(0, 40); } }))];
-}
 /** Takes a link's query and view from the fragment, then clears it (a reload doesn't bring the link back). */
 const LINK_NEEDS_AREA = "This link runs a query on the map view's area. Click Load this area first: the query runs once the download is done.";
 function readLink() {
   const q = new URLSearchParams(location.hash.slice(1));
   if (!q.has("Q") && !q.has("C")) return false;
   if (q.has("Q")) cm.setValue(q.get("Q"));
-  if (q.has("C")) { const [la, lo, z] = q.get("C").split(";").map(Number); if (isFinite(la) && isFinite(lo)) rmap.setView(la, lo, isFinite(z) ? z : 14); }
-  runOnOpen = q.has("R"); linkView = q.has("C"); linkHold = null;
+  const view = viewFromLink(q);
+  if (view) { rmap.setView(view.lat, view.lon, view.zoom, view.camera); keepLinkView(cm.getValue()); }
+  runOnOpen = q.has("R"); linkView = !!view; linkHold = null;
   const hosts = q.has("Q") ? frontMatterHosts(q.get("Q")) : [];
   if (runOnOpen && hosts.length) {                  // a link doesn't get to make this browser contact other sites unasked
     runOnOpen = false;

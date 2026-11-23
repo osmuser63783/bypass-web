@@ -245,12 +245,12 @@ async function josmLoad(ids, els) {
 // popups are HTML strings (ui-map.js setHTML), so their JOSM buttons are handled here: no inline handlers under the CSP
 document.addEventListener("click", ev => { const b = ev.target.closest?.("[data-josm]"); if (b) josmLoad([b.dataset.josm]); });
 const FM_IGNORED = ["server", "type", "controls", "transform", "querySources"];
-/** Draws the results; `fit: false` (re-runs on pan) leaves the map where the user moved it. */
-function draw(els, config, { fit = true } = {}) {
+/** Draws the results; `fit: false` leaves the map where it is, `rerun` (a re-run on pan) keeps an open popup. */
+function draw(els, config, { fit = true, rerun = false } = {}) {
   lastEls = els;
   const { fc, count, skipped } = toGeoJSON(els, { dim: e => outsideCoverage(e) === true,
     showUntagged: document.getElementById("untagged").checked, max: MAP_LIMIT });
-  rmap.setResults(fc, config, popup, { rerun: !fit });
+  rmap.setResults(fc, config, popup, { rerun });
   if (fit && count && document.getElementById("fit").checked) rmap.fitResults();
   return { count, skipped };
 }
