@@ -124,7 +124,7 @@ function call(cmd, args, onProgress) {
 
 // ---- helpers
 function setStatus(t, cls) { const s = document.getElementById("status"); s.textContent = t; s.className = cls || ""; return s; }
-function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 function fmtBytes(n) {
   if (n == null) return "–";
   const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0;

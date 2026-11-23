@@ -6257,7 +6257,7 @@ const HTML_HEAD = '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE html PUBLIC
 /** output_popup.cc: elements go into the first category with a matching filter group. Quirk kept: a group
  *  of [..][..] filters matches when any one of them matches (render.py to_popup). */
 function toPopup(res, cats) {
-  const outs = cats.map(c => '\n<h2>' + c.title + '</h2>');
+  const outs = cats.map(c => '\n<h2>' + escapeHtml(c.title) + '</h2>');
   const comp = cats.map(c => c.conjs.map(conj => conj.map(([k, v, st]) => [k, new RegExp(v), st])));
   const tf = ([k, rx, st], tags) => {
     if (tags === null) return false;
@@ -6275,6 +6275,12 @@ function toPopup(res, cats) {
   return HTML_HEAD + outs.join('') + '\n</body>\n</html>\n';
 }
 
+// Python's html.escape: Overpass writes tag values into the HTML as they are; Bypass escapes them (render.py)
+const HTML_ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#x27;' };
+const escapeHtml = (s) => String(s).replace(/[&<>"']/g, c => HTML_ESC[c]);
+// the only links kept: a browser skips leading controls and spaces, and tabs inside "java\tscript:"
+const WEB_LINK = /^[\x00-\x20]*https?:\/\//i;
+
 function popupItem(t, id, tags, titleKey) {
   let link = '';
   if (tags) {
@@ -6282,12 +6288,13 @@ function popupItem(t, id, tags, titleKey) {
     for (const [, v] of tags) if (v.includes('http://')) link = v;
     for (const [, v] of tags) if (v.includes('https://')) link = v;
   }
+  link = WEB_LINK.test(link) ? escapeHtml(link) : '';   // Overpass also links "see https://…" and javascript:
   let r = '\n<p>';
   if (tags) {
     for (const [k, v] of tags) {
       if (k === titleKey) {
         if (link) r += `<a href="${link}" target="_blank">`;
-        r += `<strong>${v}</strong>`;
+        r += `<strong>${escapeHtml(v)}</strong>`;
         if (link) r += '</a>';
         r += '<br/>\n';
         break;
@@ -6296,11 +6303,11 @@ function popupItem(t, id, tags, titleKey) {
   }
   if (r === '\n<p>') {
     if (link) r += `<a href="${link}" target="_blank">`;
-    r += `<strong>${t[0].toUpperCase() + t.slice(1)} ${id}</strong>`;
+    r += `<strong>${t[0].toUpperCase() + t.slice(1)} ${escapeHtml(id)}</strong>`;
     if (link) r += '</a>';
     r += '<br/>\n';
   }
-  for (const [k, v] of tags ?? []) r += `${k}: ${v}<br/>\n`;
+  for (const [k, v] of tags ?? []) r += `${escapeHtml(k)}: ${escapeHtml(v)}<br/>\n`;
   return r + '<p/>\n';
 }
 

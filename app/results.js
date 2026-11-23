@@ -157,7 +157,7 @@ document.addEventListener("click", ev => {
 });
 function popupItem(e) {
   const typ = e.type, id = e.id, osm = OSM_TYPES[typ] && id;
-  const title = osm ? `<a href="https://www.openstreetmap.org/${typ}/${id}" target="_blank" rel="noopener">${typ} ${id}</a>` : `${esc(typ)} ${esc(id ?? "")}`;
+  const title = osm ? `<a href="https://www.openstreetmap.org/${typ}/${esc(id)}" target="_blank" rel="noopener">${typ} ${esc(id)}</a>` : `${esc(typ)} ${esc(id ?? "")}`;
   const rows = Object.entries(e.tags || {}).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${formatTagValue(k, v)}</td></tr>`).join("");
   const geo = TOUCH && ANDROID ? geoLink(e) : null, here = TOUCH && pointOf(e);
   const appLinks = (geo ? `<a href="${esc(geo)}" title="Opens the place in a map app of your choice">Open in…</a>` : "") +
@@ -165,7 +165,7 @@ function popupItem(e) {
   const main = similarTag(e);
   const similar = main ? `<button data-similar="${esc(JSON.stringify(main))}" title="Find ${esc(main[0])}=${esc(main[1])} in the map view">Similar</button>` : "";
   const acts = osm || appLinks || similar ? `<div class="acts">` +
-    (osm ? `<a href="https://www.openstreetmap.org/edit?editor=id&${typ}=${id}" target="_blank" rel="noopener">Edit in iD</a>` : "") +
+    (osm ? `<a href="https://www.openstreetmap.org/edit?editor=id&${typ}=${esc(id)}" target="_blank" rel="noopener">Edit in iD</a>` : "") +
     (osm && !TOUCH ? `<button data-josm="${OSM_TYPES[typ]}${Number(id)}" title="Loads the current version from the OSM API into JOSM (Remote control must be on)">Load in JOSM</button>` : "") +
     appLinks + similar + "</div>" : "";
   return `<strong>${title}</strong>${rows ? "<table>" + rows + "</table>" : ""}` +
