@@ -5731,6 +5731,8 @@ class OutputMethods {
       }
       if (o.geom === 'geom') d.geometry = latlon(this.ownPart(t, i));
     } else if (full) {
+      const cut = this.tag(ref, 'geodesk:missing_members');   // members outside this GOL (output.py _add_members)
+      if (cut !== undefined) ctx.incomplete.set(this.idOf(ref), cut);
       d.members = [];
       const info = { missing: 0 };
       for (const m of this.memberRefs(t, i, info)) {
@@ -5948,7 +5950,8 @@ class Engine {
   }
 
   // ---- running a program
-  run(src) {
+  /** `notes`: notes from before the run (the geocoder's), first in the answer's, as engine.py's _run. */
+  run(src, notes = []) {
     this.sync();
     const { settings, statements } = parse(src);
     const t = Number(settings.timeout);
@@ -5960,7 +5963,8 @@ class Engine {
     this.current = null;
     this.derived = [];
     const ctx = { sets: new Map([['_', new Set()]]), bbox: settings.bbox ?? null, usedAreas: false, val: '', forvals: new Map(), derivedIds: 0,
-      result: { version: 0.6, generator: 'osm-bypass browser', osm3s: null, elements: [] }, notes: new Set() };
+      result: { version: 0.6, generator: 'osm-bypass browser', osm3s: null, elements: [] }, notes: new Set(notes),
+      incomplete: new Map() };
     try {
       for (const s of statements) this.exec(s, ctx);
     } catch (e) {
@@ -5973,6 +5977,11 @@ class Engine {
   /** The result of what the query has printed (engine.py _answer). */
   answer(ctx, settings) {
     ctx.result.osm3s = this.osm3s(ctx);
+    if (ctx.incomplete.size) {           // relations cut by the edge of the GOL (engine.py _run_info)
+      const [rid, n] = ctx.incomplete.entries().next().value;
+      ctx.notes.add(`${ctx.incomplete.size} relation(s) have members outside this GOL; their member lists are incomplete ` +
+                    `(e.g. relation ${rid}: ${n} members missing).`);
+    }
     if (ctx.notes.size) ctx.result.bypass = { notes: [...ctx.notes] };
     Object.defineProperty(ctx.result, 'settings', { value: settings, enumerable: false, configurable: true });   // for render.js
     return ctx.result;
@@ -6159,6 +6168,13 @@ function xmlGeometry(g, mode, indent) {
   return [];
 }
 
+/** Bypass's notes (an answer cut by the library's edge, cut relations, ...) as XML comments before the elements
+ *  (render.py xml_note_comments). Not a <remark>: overpy raises on any remark, Overpass Turbo treats one as a failed
+ *  answer, and osmdata stops on more than one. XML parsers skip comments, and at the top they can't push a runtime
+ *  remark out of the last 10 lines QuickOSM reads. A comment can't hold "--" or end in "-". */
+const xmlNoteComments = (res) =>
+  (res.bypass?.notes ?? []).map(n => `  <!-- Bypass: ${n.replace(/-{2,}/g, '-').replace(/-+$/, '')} -->`);
+
 /** Overpass's XML (output_xml.cc). A valid global [bbox:] is printed as <bounds> first, as
  *  Osm_Script_Statement::execute does (print_global_bbox; the other formats leave it out). */
 function toXml(res, bbox = null) {
@@ -6171,6 +6187,7 @@ function toXml(res, bbox = null) {
       && -180 <= bbox.e && bbox.e <= 180) {
     out.push(`  <bounds minlat="${c7(bbox.s)}" minlon="${c7(bbox.w)}" maxlat="${c7(bbox.n)}" maxlon="${c7(bbox.e)}"/>`);
   }
+  out.push(...xmlNoteComments(res));
   for (const e of res.elements) {
     const t = e.type;
     const a = attrs({ id: e.id, lat: e.lat, lon: e.lon });
@@ -6299,7 +6316,7 @@ function render(res, settings, defaultFormat = 'json') {
   return { format: 'json', contentType: 'application/json', body: JSON.stringify(clean, null, 2) };
 }
 
-return { toXml, toCsv, toPopup, render, COPYRIGHT };
+return { xmlNoteComments, toXml, toCsv, toPopup, render, COPYRIGHT };
 })();
 // ---- turbo.js
 __m["turbo.js"] = (() => {

@@ -194,7 +194,8 @@ export class Engine {
   }
 
   // ---- running a program
-  run(src) {
+  /** `notes`: notes from before the run (the geocoder's), first in the answer's, as engine.py's _run. */
+  run(src, notes = []) {
     this.sync();
     const { settings, statements } = parse(src);
     const t = Number(settings.timeout);
@@ -206,7 +207,8 @@ export class Engine {
     this.current = null;
     this.derived = [];
     const ctx = { sets: new Map([['_', new Set()]]), bbox: settings.bbox ?? null, usedAreas: false, val: '', forvals: new Map(), derivedIds: 0,
-      result: { version: 0.6, generator: 'osm-bypass browser', osm3s: null, elements: [] }, notes: new Set() };
+      result: { version: 0.6, generator: 'osm-bypass browser', osm3s: null, elements: [] }, notes: new Set(notes),
+      incomplete: new Map() };
     try {
       for (const s of statements) this.exec(s, ctx);
     } catch (e) {
@@ -219,6 +221,11 @@ export class Engine {
   /** The result of what the query has printed (engine.py _answer). */
   answer(ctx, settings) {
     ctx.result.osm3s = this.osm3s(ctx);
+    if (ctx.incomplete.size) {           // relations cut by the edge of the GOL (engine.py _run_info)
+      const [rid, n] = ctx.incomplete.entries().next().value;
+      ctx.notes.add(`${ctx.incomplete.size} relation(s) have members outside this GOL; their member lists are incomplete ` +
+                    `(e.g. relation ${rid}: ${n} members missing).`);
+    }
     if (ctx.notes.size) ctx.result.bypass = { notes: [...ctx.notes] };
     Object.defineProperty(ctx.result, 'settings', { value: settings, enumerable: false, configurable: true });   // for render.js
     return ctx.result;

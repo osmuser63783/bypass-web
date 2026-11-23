@@ -145,6 +145,8 @@ export class OutputMethods {
       }
       if (o.geom === 'geom') d.geometry = latlon(this.ownPart(t, i));
     } else if (full) {
+      const cut = this.tag(ref, 'geodesk:missing_members');   // members outside this GOL (output.py _add_members)
+      if (cut !== undefined) ctx.incomplete.set(this.idOf(ref), cut);
       d.members = [];
       const info = { missing: 0 };
       for (const m of this.memberRefs(t, i, info)) {

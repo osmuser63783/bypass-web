@@ -503,9 +503,9 @@ const COMMANDS = {
     const geo = new Geocoder(cur.engine);
     const geocoder = (kind, text) => geo.shortcut(kind, text, geoNotes);
     const expanded = expand(query, { bbox, center, geocoder });
-    const res = cur.engine.run(expanded);
+    const res = cur.engine.run(expanded, geoNotes);
     const ms = Math.round(performance.now() - t0);
-    const notes = [...geoNotes, ...(res.bypass?.notes ?? [])];
+    const notes = res.bypass?.notes ?? [];
     // the format the query asks for; without [out:…] Overpass answers in XML, and so do we
     const { format, contentType, body } = render(res, res.settings, 'xml');
     const asked = Number(res.settings.maxsize), limit = Math.min(MAX_RESULT_BYTES, asked > 0 ? asked : Infinity);

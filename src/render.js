@@ -45,6 +45,13 @@ function xmlGeometry(g, mode, indent) {
   return [];
 }
 
+/** Bypass's notes (an answer cut by the library's edge, cut relations, ...) as XML comments before the elements
+ *  (render.py xml_note_comments). Not a <remark>: overpy raises on any remark, Overpass Turbo treats one as a failed
+ *  answer, and osmdata stops on more than one. XML parsers skip comments, and at the top they can't push a runtime
+ *  remark out of the last 10 lines QuickOSM reads. A comment can't hold "--" or end in "-". */
+export const xmlNoteComments = (res) =>
+  (res.bypass?.notes ?? []).map(n => `  <!-- Bypass: ${n.replace(/-{2,}/g, '-').replace(/-+$/, '')} -->`);
+
 /** Overpass's XML (output_xml.cc). A valid global [bbox:] is printed as <bounds> first, as
  *  Osm_Script_Statement::execute does (print_global_bbox; the other formats leave it out). */
 export function toXml(res, bbox = null) {
@@ -57,6 +64,7 @@ export function toXml(res, bbox = null) {
       && -180 <= bbox.e && bbox.e <= 180) {
     out.push(`  <bounds minlat="${c7(bbox.s)}" minlon="${c7(bbox.w)}" maxlat="${c7(bbox.n)}" maxlon="${c7(bbox.e)}"/>`);
   }
+  out.push(...xmlNoteComments(res));
   for (const e of res.elements) {
     const t = e.type;
     const a = attrs({ id: e.id, lat: e.lat, lon: e.lon });
