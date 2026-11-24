@@ -288,6 +288,50 @@ function withSelectedColour(layer) {
   return { ...layer, paint: { ...layer.paint, "fill-extrusion-color": ["case", ["boolean", ["feature-state", "selected"], false], SEL_COLOUR, c] } };
 }
 
+// ---- labels on a dark basemap
+// A dark style draws its labels for its dark ground (OpenFreeMap dark: grey text, a faint blurred halo), so over
+// bright results they fade into smudges. On a dark basemap each text label gets a solid halo, unblurred and at
+// least LABEL_HALO_PX wide, in its own colour; a halo the style hid (no width, or transparent) takes the background's
+// instead, since its colour was never meant to show (OpenFreeMap dark's water names: grey, width 0). On the dark
+// ground the halo hardly shows; over results it keeps the label readable. Light basemaps, halos set by expressions
+// and labels with transparent text (CARTO's house numbers) are left as they are.
+const DARK_BACKGROUND = 0.2;             // relative luminance (0 black, 1 white) below which a background is dark
+const LABEL_HALO_PX = 1.5;
+let colourCtx = null;
+/** [r, g, b, a] (0–255, a 0–1) of a CSS colour string, read by a canvas; null for anything else. */
+function parseColour(c) {
+  if (typeof c !== "string") return null;
+  colourCtx ??= document.createElement("canvas").getContext("2d");
+  colourCtx.fillStyle = "#010203";                   // a sentinel: an invalid colour leaves it unchanged
+  colourCtx.fillStyle = c;
+  const v = colourCtx.fillStyle;
+  if (v === "#010203" && c.trim().toLowerCase() !== "#010203") return null;
+  if (v.startsWith("#")) return [1, 3, 5].map(k => parseInt(v.slice(k, k + 2), 16)).concat(1);
+  const n = v.match(/[\d.]+/g)?.map(Number);
+  return n && n.length >= 3 ? [n[0], n[1], n[2], n[3] ?? 1] : null;
+}
+function luminance([r, g, b]) {
+  const lin = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+/** Solid halos for a dark basemap's text labels (the style's own layers, not the page's). */
+function legibleDarkLabels(map) {
+  const layers = map.getStyle().layers;
+  const bg = parseColour(layers.find(l => l.type === "background" && !l.id.startsWith(OWN))?.paint?.["background-color"]);
+  if (!bg || luminance(bg) >= DARK_BACKGROUND) return;
+  for (const l of layers) {
+    if (l.type !== "symbol" || l.id.startsWith(OWN) || l.layout?.["text-field"] === undefined) continue;
+    const text = l.paint?.["text-color"], halo = l.paint?.["text-halo-color"], width = l.paint?.["text-halo-width"];
+    if (parseColour(text)?.[3] === 0) continue;      // hidden text
+    const own = halo === undefined ? null : parseColour(halo);
+    if (halo !== undefined && !own) continue;        // an expression: the style's own choice
+    const rgb = own && own[3] > 0 && width !== undefined && width !== 0 ? own : bg;
+    map.setPaintProperty(l.id, "text-halo-color", `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`);
+    map.setPaintProperty(l.id, "text-halo-blur", 0);
+    if (width === undefined || (typeof width === "number" && width < LABEL_HALO_PX)) map.setPaintProperty(l.id, "text-halo-width", LABEL_HALO_PX);
+  }
+}
+
 const EMPTY_FC = { type: "FeatureCollection", features: [] };
 // The style's root keys front matter may set besides terrain (MapLibre's style spec): a globe (projection:
 // {type: globe}), the sky and atmosphere, the light on 3D extrusions. Without them, the base style's own apply.
@@ -399,6 +443,7 @@ class ResultMap {
     this.map.on("style.load", () => {
       const st = this.map.getStyle();                // the base style's own scene, to go back to
       this.baseScene = Object.fromEntries(SCENE_KEYS.map(k => [k, st[k]]));
+      try { legibleDarkLabels(this.map); } catch (e) { console.warn("map labels:", e); }
       this.ready = true;
       this.apply();
     });
