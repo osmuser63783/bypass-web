@@ -45,6 +45,15 @@ Please note that this software includes other libraries or parts of libraries wh
 license file or license annotation in the source code and may be released under different licences.
 
 
+GeoDesk
+-------
+Bypass reads OpenStreetMap data in GeoDesk's formats (https://www.geodesk.com): src/bundle.js and src/tes.js
+read the bundles (.gob) and their tiles, the files Open Planet Data publishes, and src/gol.js reads GOL files.
+Their reading logic is ported from GOL Tool 2.x (https://github.com/clarisma/geodesk-gol, AGPL-3.0-only) and
+libgeodesk (https://github.com/clarisma/libgeodesk, LGPL-3.0-only).
+Copyright 2025 Clarisma / GeoDesk contributors.
+
+
 iD tagging schema
 -----------------
 data/presets-en.json holds preset names, terms and tags from id-tagging-schema 7.3.0
