@@ -18,7 +18,14 @@ const POI_UNION = '(\n' +
   '  nwr["emergency"~"^(ambulance_station|mountain_rescue|ses_station|water_rescue|air_rescue_service)$"];\n' +
   '  nwr["military"~"^(office|school|academy)$"];\n' +
   '  nwr["attraction"~"^(big_wheel|amusement_ride|winery|maze|carousel|geosite|train|summer_toboggan|river_rafting)$"];\n' +
-  '  nwr["xmas:feature"]["xmas:feature"!~"^(no|tree)$"];\n);\n';
+  '  nwr["xmas:feature"]["xmas:feature"!~"^(no|tree)$"];\n)->.poi;\n';
+/**
+ * The freshness map's convert for one type (node, way or relation) of the POIs in .poi: the type and id stay the
+ * object's own, so its popup links to OpenStreetMap, Edit in iD and Load in JOSM, which a made-up type can't.
+ */
+const FRESH = (type, set, geom) => `${set}.poi; convert ${type} ::=::, ::id=id(), ::geom=${geom},\n` +
+  '  bucket=t["check_date"] == "" ? "none"\n    : (t["check_date"] >= "{{date:1 year}}" ? "green"\n' +
+  '    : (t["check_date"] >= "{{date:5 years}}" ? "orange" : "red"));\nout geom;';
 /** One circle layer of the freshness map: radius r, colours for green, orange, red and none. */
 const GLOW = (r, c) => `    - type: circle\n      paint:\n        circle-blur: ${r > 3 ? 3 : 0}\n        circle-radius: ${r}\n` +
   `        circle-color:\n          - match\n          - [get, bucket]\n          - green\n          - ${c[0]}\n          - orange\n` +
@@ -104,10 +111,10 @@ var EXAMPLES = [
     GLOW(14, ["rgba(0, 255, 100, 0.4)", "rgba(255, 180, 0, 0.4)", "rgba(255, 60, 60, 0.4)", "rgba(140, 140, 140, 0.25)"]) +
     GLOW(2.5, ['"#16a34a"', '"#f59e0b"', '"#dc2626"', '"#9ca3af"']) +
     '---\n[out:json][timeout:180][bbox:{{bbox}}];\n' + POI_UNION +
-    '// convert: one new object per input, with computed tags\n' +
+    '// convert: one new object per input, with computed tags; one convert per type, keeping its id, so the popups\n' +
+    '// link to OpenStreetMap, iD and JOSM\n' +
     '// ?: groups to the left in Overpass (a ? b : c ? d : e is (a ? b : c) ? d : e), so each later choice is in brackets\n' +
-    'convert item ::=::, ::geom=center(geom()),\n  bucket=t["check_date"] == "" ? "none"\n' +
-    '    : (t["check_date"] >= "{{date:1 year}}" ? "green"\n    : (t["check_date"] >= "{{date:5 years}}" ? "orange" : "red"));\nout geom;' },
+    [FRESH("node", "node", "geom()"), FRESH("way", "way", "center(geom())"), FRESH("relation", "rel", "center(geom())")].join("\n") },
   { group: "Map styling (Overpass Ultra front matter)", name: "Shops coloured by opening hours, with names", q:
     '---\n# YAML front matter (as in Overpass Ultra): MapLibre layers; tags are feature properties\nstyle:\n  layers:\n' +
     '    - type: circle\n      circle-radius: 6\n      circle-stroke-color: white\n      circle-stroke-width: 1\n' +
