@@ -42,7 +42,7 @@ const ONE_ARGUMENT = new Set(['abs', 'date', 'is_date', 'is_number', 'number', '
 const TWO_ARGUMENTS = new Set(['lrs_in', 'lrs_isect', 'lrs_union', 'pt']);
 // ... and after the context: functions that need an element, or a member (inside per_member, per_vertex)
 const MEMBER_FUNCS = new Set(['angle', 'mtype', 'pos', 'ref', 'role']);
-const OBJECT_TYPES = ['nodes', 'ways', 'relations'];
+const OBJECT_TYPES = ['nodes', 'ways', 'relations', 'rels'];   // tag_value.cc: rels is relations
 // The evaluators' names in Overpass's type errors
 const EVAL_NAMES = { abs: 'eval-abs', center: 'eval-center', count_by_role: 'eval-prop-count',
   count_distinct_by_role: 'eval-prop-count', count_distinct_members: 'eval-prop-count', count_members: 'eval-prop-count',
@@ -58,8 +58,115 @@ const OP_NAMES = { '+': 'eval-plus', '-': 'eval-minus', '*': 'eval-times', '/': 
   '&&': 'eval-and', '||': 'eval-or' };
 const MULTIPLE = '< multiple values found >';
 
-const SKIP = /(?:\s+|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*/y;
-const TOK = /(\d+\.?\d*(?:[eE][-+]?\d+)?|\.\d+)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|(\|\||&&|==|!=|<=|>=|::|[<>+\-*/%!?:(),[\].])|([A-Za-z_][A-Za-z_0-9:]*)/y;
+export const BELOW_32 = 'parse error: Invalid UTF-8 character (value below 32) in escape sequence.';
+
+/** The inside of a quoted token, as Overpass's get_text_token and decode_json read it: \n, \t, \u with one to
+ *  four hex digits (decode_text.cc), and \x for any other character x. null for a \u below 32, which Overpass
+ *  refuses (BELOW_32). decode_json's short form is buggy (\u42y is U+0420); this reads it as 0x42 (ql.py decode_escapes). */
+export function decodeEscapes(body) {
+  let out = '';
+  for (let i = 0; i < body.length;) {
+    const c = body[i];
+    if (c !== '\\' || i + 1 >= body.length) { out += c; i++; continue; }
+    if (body[i + 1] === 'u') {
+      const digits = /^[0-9a-fA-F]{0,4}/.exec(body.slice(i + 2, i + 6))[0];
+      const value = digits ? parseInt(digits, 16) : 0;
+      if (value < 0x20) return null;
+      out += String.fromCharCode(value);
+      i += 2 + digits.length;
+    } else {
+      out += body[i + 1] === 'n' ? '\n' : body[i + 1] === 't' ? '\t' : body[i + 1];
+      i += 2;
+    }
+  }
+  return out;
+}
+
+const BLANK = /\s/;
+let lastCloseOf = ['', -1];                      // (text, where its last */ starts), for an open /*
+/** Past blanks and // and /* *\/ comments from i (expr.py _skip). A /* with no *\/ after it isn't a comment (its
+ *  characters are tokens); whether one is still to come is known from the last *\/, so it costs one look each. */
+function skip(text, i) {
+  const n = text.length;
+  while (i < n) {
+    if (BLANK.test(text[i])) i++;
+    else if (text.startsWith('//', i)) { const j = text.indexOf('\n', i); i = j < 0 ? n : j; }
+    else if (text.startsWith('/*', i) && lastClose(text) >= i + 2) i = text.indexOf('*/', i + 2) + 2;
+    else break;
+  }
+  return i;
+}
+function lastClose(text) {
+  if (lastCloseOf[0] !== text) lastCloseOf = [text, text.lastIndexOf('*/')];
+  return lastCloseOf[1];
+}
+/** A number as Overpass's tokenizer reads it (map_ql_input.cc Tokenizer::get): a digit, or a minus before a digit
+ *  or a dot, then digits, a dot and digits, a lowercase `e`, a minus and digits. So `1E2` is 1 and E2, `1e+2` is
+ *  1e, + and 2, `.5` is . and 5, and `-2.50` is one token. */
+export const NUMBER = '\\d+(?:\\.\\d*)?(?:e-?\\d*)?|-(?=[\\d.])\\d*(?:\\.\\d*)?(?:e-?\\d*)?';
+const TOK = new RegExp(`(${NUMBER})|` + /("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|(\|\||&&|==|!=|<=|>=|::|[<>+\-*/%!?:(),[\].])|([A-Za-z_][A-Za-z_0-9:]*)/.source, 'y');
+const MISSING = ['missing'];      // an operand Overpass makes no evaluator for (`.5`); never left in an AST
+const isMissing = x => Array.isArray(x) && x[0] === 'missing';
+
+// checkOperands: Overpass's tokens (Tokenizer::get), and the ones its token tree treats as operators
+// (tokenizer_utils.cc operator_priority); any other token, a stray `~` or `<<` too, is an operand there.
+const TREE_TOKEN = new RegExp(`[A-Za-z_][A-Za-z0-9_]*|${NUMBER}|"(?:[^"\\\\]|\\\\.)*"?|'(?:[^'\\\\]|\\\\.)*'?|->|::|==|!=|\\|\\||&&|<<|<=|>>|>=|[\\s\\S]`, 'yu');
+const TREE_OPERATORS = new Set([',', '=', '?', ':', '||', '&&', '==', '!=', '<', '<=', '>', '>=', '+', '-', '*', '/', '%',
+  '.', '!', '::']);
+
+/** Overpass builds one token tree (tokenizer_utils.cc Token_Tree) for a filter in parentheses, the properties of
+ *  make and convert, and the condition of if and for, before it reads any of it. An operand right after an operand
+ *  is then 'Operator expected, but "X"found.', so that error comes before any other in the tree (`1E2` is 1 and E2).
+ *  The tree ends at `;` or `->`, or, when `parenthesized`, at the `)` that closes the parenthesis it's in. A minus
+ *  glued to a number after an operand is a binary minus. */
+export function checkOperands(text, pos, parenthesized) {
+  const have = [false];          // per open parenthesis: whether its last node has its right-hand side
+  let i = pos;
+  for (;;) {
+    i = skip(text, i);
+    TREE_TOKEN.lastIndex = i;
+    const m = TREE_TOKEN.exec(text);
+    if (!m || m[0] === ';' || m[0] === '->') return;
+    const tok = m[0];
+    if (tok === '(' || tok === '[' || tok === '{') have.push(false);
+    else if (tok === ')' || tok === ']' || tok === '}') {
+      if (have.length === 1) { if (parenthesized) return; } else have.pop();
+      have[have.length - 1] = true;
+    } else if (TREE_OPERATORS.has(tok)) have[have.length - 1] = false;
+    else if (!(tok[0] === '-' && tok.length > 1 && have[have.length - 1])) {
+      if (have[have.length - 1]) throw new SyntaxError(`parse error: Operator expected, but "${tok}"found.`);
+      have[have.length - 1] = true;
+    }
+    i = TREE_TOKEN.lastIndex;
+  }
+}
+
+/** Overpass's token tree: a number token with a leading minus (`-2.50`) is a binary minus when an operand stands
+ *  before it (`5-2.50` is 5 - 2.50) and a constant that keeps its text otherwise. */
+function binaryMinus(toks) {
+  const out = [], have = [false];
+  for (const [kind, val, at] of toks) {
+    if (kind === 'num' && val.startsWith('-') && have[have.length - 1]) {
+      out.push(['op', '-', at], ['num', val.slice(1), at + 1]);
+      continue;
+    }
+    out.push([kind, val, at]);
+    if (kind === 'op' && (val === '(' || val === '[')) have.push(false);
+    else if (kind === 'op' && (val === ')' || val === ']')) { if (have.length > 1) have.pop(); have[have.length - 1] = true; }
+    else have[have.length - 1] = kind !== 'op';
+  }
+  return out;
+}
+
+/** try_int64 or try_double (data/utils.h): strtoll or strtod reads the whole token. */
+function isCNumber(token) {
+  const [, end] = strtod(token);
+  return end === token.length && token.length > 0;
+}
+
+function containsMissing(ast) {
+  return isMissing(ast) || (Array.isArray(ast) && ast.some(x => Array.isArray(x) && containsMissing(x)));
+}
 
 /** Parse an expression from text[pos:]; returns { ast, end }. Stops at a `)` or `,` at depth 0, or at `->`.
  *  `element`: evaluated per element (convert, if:, for) or once (make, the if statement). Overpass checks the
@@ -68,7 +175,7 @@ export function parseExpr(text, pos, want = 'string', containerOk = false, eleme
   const toks = [];
   let i = pos, depth = 0;
   for (;;) {
-    SKIP.lastIndex = i; SKIP.exec(text); const j = SKIP.lastIndex;
+    const j = skip(text, i);
     if (text.startsWith('->', j)) break;
     TOK.lastIndex = j;
     const m = TOK.exec(text);
@@ -83,9 +190,10 @@ export function parseExpr(text, pos, want = 'string', containerOk = false, eleme
     toks.push([kind, val, j]);
     i = TOK.lastIndex;
   }
-  const p = new P(toks, i, text);
+  const p = new P(binaryMinus(toks), i, text);
   const ast = p.ternary();
-  if (p.k !== toks.length) p.fail('unexpected token');
+  if (p.k !== p.toks.length) p.fail('unexpected token');
+  if (containsMissing(ast)) p.fail('parse error: Property assignment needs a right-hand-side value');
   checkContext(ast, element, false);
   if (hasContainer(ast) && !(containerOk && ast[0] === 'call' && ast[1] === 'keys')) {
     throw new SyntaxError(`static error: Evaluator for ${want} expected, but function "eval-all-keys" is an evaluator for container.`);
@@ -197,7 +305,11 @@ class P {
       if (kind === 'op' && LEVELS[lvl].includes(v)) {
         this.k++;
         if (this.peek()[0] === null) this.fail(`parse error: "${v}" needs a right hand side argument`);
-        a = ['bin', v, a, this.binop(lvl + 1)];
+        const b = this.binop(lvl + 1);
+        for (const [side, operand] of [['left', a], ['right', b]]) {      // binary_operators.cc, lhs first
+          if (isMissing(operand)) this.fail(`parse error: Operator "${v}" needs a ${side}-hand-side argument`);
+        }
+        a = ['bin', v, a, b];
       } else return a;
     }
   }
@@ -206,32 +318,49 @@ class P {
     if (kind === 'op' && (v === '!' || v === '-')) {
       this.k++;
       this.noOperatorAfter(v);
-      return ['un', v, this.unary()];
+      const e = this.unary();
+      if (isMissing(e)) this.fail(`parse error: Operator "${v}" needs a right-hand-side argument`);
+      return ['un', v, e];
     }
     return this.primary();
   }
   /** Overpass's token tree reads `!` or a lone `-` right after a unary operator as a binary operator with an
-   *  empty left side (`!!1`, `! -1`, `- -1`); `-!1` nests, and a minus glued to a number is part of the number. */
+   *  empty left side (`!!1`, `! -1`, `- -1`); `-!1` nests, and a minus glued to a number is part of the number
+   *  (a 'num' token here). */
   noOperatorAfter(op) {
-    const [kind, v, pos] = this.peek();
+    const [kind, v] = this.peek();
     if (kind !== 'op') return;
     if (v === '!' && op === '!') this.fail('parse error: "!" cannot be used as binary operator');
-    if (v === '-' && !/^-\.?\d/.test(this.src.slice(pos, pos + 3))) {
-      this.fail(`parse error: Put quotation marks around "${op}" if it should be a constant and not a tag evaluation.`);
-    }
+    if (v === '-') this.unquoted(op);
+  }
+  unquoted(v) {
+    this.fail(`parse error: Put quotation marks around "${v}" if it should be a constant and not a tag evaluation.`);
   }
   primary() {
     const t = this.take();
     if (!t) this.fail('parse error: Evaluator expected, but empty token found.');
     const [kind, v] = t;
-    if (kind === 'num') return ['lit', v];
-    if (kind === 'str') return ['lit', v.slice(1, -1).replace(/\\(.)/gs, '$1')];
+    if (kind === 'num') {
+      if (!isCNumber(v)) this.unquoted(v);        // tag_value.cc: try_int64 or try_double on the whole token
+      return ['lit', v];
+    }
+    if (kind === 'str') {                             // decode_json: \n \t \uXXXX, \x is x
+      const text = decodeEscapes(v.slice(1, -1));
+      if (text === null) this.fail(BELOW_32);
+      return ['lit', text];
+    }
     if (kind === 'op' && v === '(') { const e = this.ternary(); this.expect(')'); return e; }
     if (kind === 'op' && v === '::') return ['generic'];        // the current key's value in make/convert (bindKey)
     if (kind === 'op' && v === '.' && this.peek()[0] === 'id') {
       const e = this.primary();                       // `.b.count(ways)` parses, evaluates over an empty set
       if (e[0] !== 'setcall') this.fail('Property assignment needs a right-hand-side value');
       return ['setcall', null, e[2], e[3]];
+    }
+    if (kind === 'op' && v === '.') {
+      // `.5`: a `.` with no left side makes no evaluator, and the operator, function or assignment around it
+      // reports a missing argument (binary_operators.cc, set_prop.cc)
+      if (['num', 'str'].includes(this.peek()[0])) this.k++;
+      return MISSING;
     }
     if (kind === 'id') return this.name(v);
     this.fail(`unexpected token '${v}'`);
@@ -247,7 +376,7 @@ class P {
     if (this.take('(')) return this.functionCall(v, setName);
     if (setName !== null) return ['prop', setName, v];        // eval-set-key: only `for` sets a key (val)
     if (TYPE_WORDS.has(v)) return ['lit', v];
-    this.fail(`unexpected word '${v}'`);
+    this.unquoted(v);
   }
   tagValue() {
     this.expect('[');
@@ -267,6 +396,8 @@ class P {
     if (args.length === 1 && TWO_ARGUMENTS.has(v)) this.fail(`parse error: ${v}(...) needs two arguments`);
     if (!args.length && NEED_ARGUMENT.has(v)) this.fail(`parse error: ${v}(...) needs an argument`);
     if (!args.length && ONE_OR_MORE.has(v)) this.fail(`parse error: ${v}(...) must have one or more arguments`);
+    const missing = args.findIndex(isMissing);
+    if (missing >= 0) this.missingArgument(v, missing);
     if (v === 'count') {
       if (!args.length) this.fail('parse error: count(...) must have one or more arguments');
       if (args.length !== 1 || args[0][0] !== 'lit' || !COUNT_TYPES.has(args[0][1])) {
@@ -276,6 +407,18 @@ class P {
     if (setName === null) return ['call', v, args];
     if (!AGGREGATES.has(v)) this.fail(`${v}() cannot be applied to a set`);
     return ['setcall', setName, v, args];
+  }
+  /** An argument Overpass makes no evaluator for (`abs(.5)`), as each function's maker words it. */
+  missingArgument(v, n) {
+    const which = ['First', 'Second'][n];
+    if (v === 'pt') this.fail(`parse error: ${which} argument of pt(...) must be an evaluator`);
+    if (TWO_ARGUMENTS.has(v)) this.fail(`parse error: ${which} argument of ${v}(...) must be an evualator`);  // sic
+    if (v === 'lstr' || v === 'poly') this.fail(`parse error: Every argument of ${v}(...) must be an evaluator`);
+    if (v === 'is_tag') this.fail('parse error: is_tag(key) needs a simple string as argument');
+    if (v === 'count_by_role' || v === 'count_distinct_by_role') {
+      this.fail(`parse error: ${v}() needs a single literal expression as argument for the wanted role`);
+    }
+    this.fail(`parse error: ${v}(...) needs an argument`);
   }
   args(v) {
     const args = [];
@@ -465,6 +608,13 @@ function memoizable(ast) {
   return ok;
 }
 
+/** aggregators.cc get_string_task: sum, min, max, set and u over a set that was never assigned (`nosuch.sum(1)`, or
+ *  `.b.sum(1)`, which names a set `.`) make no task: make and convert leave that tag out. count gives 0. */
+export function overMissingSet(ast, sets) {
+  return ast[0] === 'setcall' && ast[2] !== 'count' && ast[2] !== 'gcat' && !!sets
+    && (ast[1] === null || (sets.exists ? !sets.exists(ast[1]) : false));
+}
+
 export function evaluate(ast, el, group = null, val = '', sets = null) {
   switch (ast[0]) {
     case 'lit': return ast[1];
@@ -475,6 +625,7 @@ export function evaluate(ast, el, group = null, val = '', sets = null) {
     }
     case 'setcall': {
       if (!sets) throw new Unsupported(`${ast[1]}.${ast[2]}(): set-qualified aggregates need a query context`);
+      if (overMissingSet(ast, sets)) return '';     // no evaluation task in Overpass: an empty value inside an expression
       const [members, v] = ast[1] !== null ? sets(ast[1]) : [[], ''];
       const memo = ast[1] !== null ? sets.memo : undefined;
       if (!memo || !memoizable(ast, memo)) return call(ast[2], ast[3], null, members, v, sets);

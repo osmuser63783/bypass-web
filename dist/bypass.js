@@ -2566,7 +2566,7 @@ const ONE_ARGUMENT = new Set(['abs', 'date', 'is_date', 'is_number', 'number', '
 const TWO_ARGUMENTS = new Set(['lrs_in', 'lrs_isect', 'lrs_union', 'pt']);
 // ... and after the context: functions that need an element, or a member (inside per_member, per_vertex)
 const MEMBER_FUNCS = new Set(['angle', 'mtype', 'pos', 'ref', 'role']);
-const OBJECT_TYPES = ['nodes', 'ways', 'relations'];
+const OBJECT_TYPES = ['nodes', 'ways', 'relations', 'rels'];   // tag_value.cc: rels is relations
 // The evaluators' names in Overpass's type errors
 const EVAL_NAMES = { abs: 'eval-abs', center: 'eval-center', count_by_role: 'eval-prop-count',
   count_distinct_by_role: 'eval-prop-count', count_distinct_members: 'eval-prop-count', count_members: 'eval-prop-count',
@@ -2582,8 +2582,115 @@ const OP_NAMES = { '+': 'eval-plus', '-': 'eval-minus', '*': 'eval-times', '/': 
   '&&': 'eval-and', '||': 'eval-or' };
 const MULTIPLE = '< multiple values found >';
 
-const SKIP = /(?:\s+|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*/y;
-const TOK = /(\d+\.?\d*(?:[eE][-+]?\d+)?|\.\d+)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|(\|\||&&|==|!=|<=|>=|::|[<>+\-*/%!?:(),[\].])|([A-Za-z_][A-Za-z_0-9:]*)/y;
+const BELOW_32 = 'parse error: Invalid UTF-8 character (value below 32) in escape sequence.';
+
+/** The inside of a quoted token, as Overpass's get_text_token and decode_json read it: \n, \t, \u with one to
+ *  four hex digits (decode_text.cc), and \x for any other character x. null for a \u below 32, which Overpass
+ *  refuses (BELOW_32). decode_json's short form is buggy (\u42y is U+0420); this reads it as 0x42 (ql.py decode_escapes). */
+function decodeEscapes(body) {
+  let out = '';
+  for (let i = 0; i < body.length;) {
+    const c = body[i];
+    if (c !== '\\' || i + 1 >= body.length) { out += c; i++; continue; }
+    if (body[i + 1] === 'u') {
+      const digits = /^[0-9a-fA-F]{0,4}/.exec(body.slice(i + 2, i + 6))[0];
+      const value = digits ? parseInt(digits, 16) : 0;
+      if (value < 0x20) return null;
+      out += String.fromCharCode(value);
+      i += 2 + digits.length;
+    } else {
+      out += body[i + 1] === 'n' ? '\n' : body[i + 1] === 't' ? '\t' : body[i + 1];
+      i += 2;
+    }
+  }
+  return out;
+}
+
+const BLANK = /\s/;
+let lastCloseOf = ['', -1];                      // (text, where its last */ starts), for an open /*
+/** Past blanks and // and /* *\/ comments from i (expr.py _skip). A /* with no *\/ after it isn't a comment (its
+ *  characters are tokens); whether one is still to come is known from the last *\/, so it costs one look each. */
+function skip(text, i) {
+  const n = text.length;
+  while (i < n) {
+    if (BLANK.test(text[i])) i++;
+    else if (text.startsWith('//', i)) { const j = text.indexOf('\n', i); i = j < 0 ? n : j; }
+    else if (text.startsWith('/*', i) && lastClose(text) >= i + 2) i = text.indexOf('*/', i + 2) + 2;
+    else break;
+  }
+  return i;
+}
+function lastClose(text) {
+  if (lastCloseOf[0] !== text) lastCloseOf = [text, text.lastIndexOf('*/')];
+  return lastCloseOf[1];
+}
+/** A number as Overpass's tokenizer reads it (map_ql_input.cc Tokenizer::get): a digit, or a minus before a digit
+ *  or a dot, then digits, a dot and digits, a lowercase `e`, a minus and digits. So `1E2` is 1 and E2, `1e+2` is
+ *  1e, + and 2, `.5` is . and 5, and `-2.50` is one token. */
+const NUMBER = '\\d+(?:\\.\\d*)?(?:e-?\\d*)?|-(?=[\\d.])\\d*(?:\\.\\d*)?(?:e-?\\d*)?';
+const TOK = new RegExp(`(${NUMBER})|` + /("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|(\|\||&&|==|!=|<=|>=|::|[<>+\-*/%!?:(),[\].])|([A-Za-z_][A-Za-z_0-9:]*)/.source, 'y');
+const MISSING = ['missing'];      // an operand Overpass makes no evaluator for (`.5`); never left in an AST
+const isMissing = x => Array.isArray(x) && x[0] === 'missing';
+
+// checkOperands: Overpass's tokens (Tokenizer::get), and the ones its token tree treats as operators
+// (tokenizer_utils.cc operator_priority); any other token, a stray `~` or `<<` too, is an operand there.
+const TREE_TOKEN = new RegExp(`[A-Za-z_][A-Za-z0-9_]*|${NUMBER}|"(?:[^"\\\\]|\\\\.)*"?|'(?:[^'\\\\]|\\\\.)*'?|->|::|==|!=|\\|\\||&&|<<|<=|>>|>=|[\\s\\S]`, 'yu');
+const TREE_OPERATORS = new Set([',', '=', '?', ':', '||', '&&', '==', '!=', '<', '<=', '>', '>=', '+', '-', '*', '/', '%',
+  '.', '!', '::']);
+
+/** Overpass builds one token tree (tokenizer_utils.cc Token_Tree) for a filter in parentheses, the properties of
+ *  make and convert, and the condition of if and for, before it reads any of it. An operand right after an operand
+ *  is then 'Operator expected, but "X"found.', so that error comes before any other in the tree (`1E2` is 1 and E2).
+ *  The tree ends at `;` or `->`, or, when `parenthesized`, at the `)` that closes the parenthesis it's in. A minus
+ *  glued to a number after an operand is a binary minus. */
+function checkOperands(text, pos, parenthesized) {
+  const have = [false];          // per open parenthesis: whether its last node has its right-hand side
+  let i = pos;
+  for (;;) {
+    i = skip(text, i);
+    TREE_TOKEN.lastIndex = i;
+    const m = TREE_TOKEN.exec(text);
+    if (!m || m[0] === ';' || m[0] === '->') return;
+    const tok = m[0];
+    if (tok === '(' || tok === '[' || tok === '{') have.push(false);
+    else if (tok === ')' || tok === ']' || tok === '}') {
+      if (have.length === 1) { if (parenthesized) return; } else have.pop();
+      have[have.length - 1] = true;
+    } else if (TREE_OPERATORS.has(tok)) have[have.length - 1] = false;
+    else if (!(tok[0] === '-' && tok.length > 1 && have[have.length - 1])) {
+      if (have[have.length - 1]) throw new SyntaxError(`parse error: Operator expected, but "${tok}"found.`);
+      have[have.length - 1] = true;
+    }
+    i = TREE_TOKEN.lastIndex;
+  }
+}
+
+/** Overpass's token tree: a number token with a leading minus (`-2.50`) is a binary minus when an operand stands
+ *  before it (`5-2.50` is 5 - 2.50) and a constant that keeps its text otherwise. */
+function binaryMinus(toks) {
+  const out = [], have = [false];
+  for (const [kind, val, at] of toks) {
+    if (kind === 'num' && val.startsWith('-') && have[have.length - 1]) {
+      out.push(['op', '-', at], ['num', val.slice(1), at + 1]);
+      continue;
+    }
+    out.push([kind, val, at]);
+    if (kind === 'op' && (val === '(' || val === '[')) have.push(false);
+    else if (kind === 'op' && (val === ')' || val === ']')) { if (have.length > 1) have.pop(); have[have.length - 1] = true; }
+    else have[have.length - 1] = kind !== 'op';
+  }
+  return out;
+}
+
+/** try_int64 or try_double (data/utils.h): strtoll or strtod reads the whole token. */
+function isCNumber(token) {
+  const [, end] = strtod(token);
+  return end === token.length && token.length > 0;
+}
+
+function containsMissing(ast) {
+  return isMissing(ast) || (Array.isArray(ast) && ast.some(x => Array.isArray(x) && containsMissing(x)));
+}
 
 /** Parse an expression from text[pos:]; returns { ast, end }. Stops at a `)` or `,` at depth 0, or at `->`.
  *  `element`: evaluated per element (convert, if:, for) or once (make, the if statement). Overpass checks the
@@ -2592,7 +2699,7 @@ function parseExpr(text, pos, want = 'string', containerOk = false, element = tr
   const toks = [];
   let i = pos, depth = 0;
   for (;;) {
-    SKIP.lastIndex = i; SKIP.exec(text); const j = SKIP.lastIndex;
+    const j = skip(text, i);
     if (text.startsWith('->', j)) break;
     TOK.lastIndex = j;
     const m = TOK.exec(text);
@@ -2607,9 +2714,10 @@ function parseExpr(text, pos, want = 'string', containerOk = false, element = tr
     toks.push([kind, val, j]);
     i = TOK.lastIndex;
   }
-  const p = new P(toks, i, text);
+  const p = new P(binaryMinus(toks), i, text);
   const ast = p.ternary();
-  if (p.k !== toks.length) p.fail('unexpected token');
+  if (p.k !== p.toks.length) p.fail('unexpected token');
+  if (containsMissing(ast)) p.fail('parse error: Property assignment needs a right-hand-side value');
   checkContext(ast, element, false);
   if (hasContainer(ast) && !(containerOk && ast[0] === 'call' && ast[1] === 'keys')) {
     throw new SyntaxError(`static error: Evaluator for ${want} expected, but function "eval-all-keys" is an evaluator for container.`);
@@ -2721,7 +2829,11 @@ class P {
       if (kind === 'op' && LEVELS[lvl].includes(v)) {
         this.k++;
         if (this.peek()[0] === null) this.fail(`parse error: "${v}" needs a right hand side argument`);
-        a = ['bin', v, a, this.binop(lvl + 1)];
+        const b = this.binop(lvl + 1);
+        for (const [side, operand] of [['left', a], ['right', b]]) {      // binary_operators.cc, lhs first
+          if (isMissing(operand)) this.fail(`parse error: Operator "${v}" needs a ${side}-hand-side argument`);
+        }
+        a = ['bin', v, a, b];
       } else return a;
     }
   }
@@ -2730,32 +2842,49 @@ class P {
     if (kind === 'op' && (v === '!' || v === '-')) {
       this.k++;
       this.noOperatorAfter(v);
-      return ['un', v, this.unary()];
+      const e = this.unary();
+      if (isMissing(e)) this.fail(`parse error: Operator "${v}" needs a right-hand-side argument`);
+      return ['un', v, e];
     }
     return this.primary();
   }
   /** Overpass's token tree reads `!` or a lone `-` right after a unary operator as a binary operator with an
-   *  empty left side (`!!1`, `! -1`, `- -1`); `-!1` nests, and a minus glued to a number is part of the number. */
+   *  empty left side (`!!1`, `! -1`, `- -1`); `-!1` nests, and a minus glued to a number is part of the number
+   *  (a 'num' token here). */
   noOperatorAfter(op) {
-    const [kind, v, pos] = this.peek();
+    const [kind, v] = this.peek();
     if (kind !== 'op') return;
     if (v === '!' && op === '!') this.fail('parse error: "!" cannot be used as binary operator');
-    if (v === '-' && !/^-\.?\d/.test(this.src.slice(pos, pos + 3))) {
-      this.fail(`parse error: Put quotation marks around "${op}" if it should be a constant and not a tag evaluation.`);
-    }
+    if (v === '-') this.unquoted(op);
+  }
+  unquoted(v) {
+    this.fail(`parse error: Put quotation marks around "${v}" if it should be a constant and not a tag evaluation.`);
   }
   primary() {
     const t = this.take();
     if (!t) this.fail('parse error: Evaluator expected, but empty token found.');
     const [kind, v] = t;
-    if (kind === 'num') return ['lit', v];
-    if (kind === 'str') return ['lit', v.slice(1, -1).replace(/\\(.)/gs, '$1')];
+    if (kind === 'num') {
+      if (!isCNumber(v)) this.unquoted(v);        // tag_value.cc: try_int64 or try_double on the whole token
+      return ['lit', v];
+    }
+    if (kind === 'str') {                             // decode_json: \n \t \uXXXX, \x is x
+      const text = decodeEscapes(v.slice(1, -1));
+      if (text === null) this.fail(BELOW_32);
+      return ['lit', text];
+    }
     if (kind === 'op' && v === '(') { const e = this.ternary(); this.expect(')'); return e; }
     if (kind === 'op' && v === '::') return ['generic'];        // the current key's value in make/convert (bindKey)
     if (kind === 'op' && v === '.' && this.peek()[0] === 'id') {
       const e = this.primary();                       // `.b.count(ways)` parses, evaluates over an empty set
       if (e[0] !== 'setcall') this.fail('Property assignment needs a right-hand-side value');
       return ['setcall', null, e[2], e[3]];
+    }
+    if (kind === 'op' && v === '.') {
+      // `.5`: a `.` with no left side makes no evaluator, and the operator, function or assignment around it
+      // reports a missing argument (binary_operators.cc, set_prop.cc)
+      if (['num', 'str'].includes(this.peek()[0])) this.k++;
+      return MISSING;
     }
     if (kind === 'id') return this.name(v);
     this.fail(`unexpected token '${v}'`);
@@ -2771,7 +2900,7 @@ class P {
     if (this.take('(')) return this.functionCall(v, setName);
     if (setName !== null) return ['prop', setName, v];        // eval-set-key: only `for` sets a key (val)
     if (TYPE_WORDS.has(v)) return ['lit', v];
-    this.fail(`unexpected word '${v}'`);
+    this.unquoted(v);
   }
   tagValue() {
     this.expect('[');
@@ -2791,6 +2920,8 @@ class P {
     if (args.length === 1 && TWO_ARGUMENTS.has(v)) this.fail(`parse error: ${v}(...) needs two arguments`);
     if (!args.length && NEED_ARGUMENT.has(v)) this.fail(`parse error: ${v}(...) needs an argument`);
     if (!args.length && ONE_OR_MORE.has(v)) this.fail(`parse error: ${v}(...) must have one or more arguments`);
+    const missing = args.findIndex(isMissing);
+    if (missing >= 0) this.missingArgument(v, missing);
     if (v === 'count') {
       if (!args.length) this.fail('parse error: count(...) must have one or more arguments');
       if (args.length !== 1 || args[0][0] !== 'lit' || !COUNT_TYPES.has(args[0][1])) {
@@ -2800,6 +2931,18 @@ class P {
     if (setName === null) return ['call', v, args];
     if (!AGGREGATES.has(v)) this.fail(`${v}() cannot be applied to a set`);
     return ['setcall', setName, v, args];
+  }
+  /** An argument Overpass makes no evaluator for (`abs(.5)`), as each function's maker words it. */
+  missingArgument(v, n) {
+    const which = ['First', 'Second'][n];
+    if (v === 'pt') this.fail(`parse error: ${which} argument of pt(...) must be an evaluator`);
+    if (TWO_ARGUMENTS.has(v)) this.fail(`parse error: ${which} argument of ${v}(...) must be an evualator`);  // sic
+    if (v === 'lstr' || v === 'poly') this.fail(`parse error: Every argument of ${v}(...) must be an evaluator`);
+    if (v === 'is_tag') this.fail('parse error: is_tag(key) needs a simple string as argument');
+    if (v === 'count_by_role' || v === 'count_distinct_by_role') {
+      this.fail(`parse error: ${v}() needs a single literal expression as argument for the wanted role`);
+    }
+    this.fail(`parse error: ${v}(...) needs an argument`);
   }
   args(v) {
     const args = [];
@@ -2989,6 +3132,13 @@ function memoizable(ast) {
   return ok;
 }
 
+/** aggregators.cc get_string_task: sum, min, max, set and u over a set that was never assigned (`nosuch.sum(1)`, or
+ *  `.b.sum(1)`, which names a set `.`) make no task: make and convert leave that tag out. count gives 0. */
+function overMissingSet(ast, sets) {
+  return ast[0] === 'setcall' && ast[2] !== 'count' && ast[2] !== 'gcat' && !!sets
+    && (ast[1] === null || (sets.exists ? !sets.exists(ast[1]) : false));
+}
+
 function evaluate(ast, el, group = null, val = '', sets = null) {
   switch (ast[0]) {
     case 'lit': return ast[1];
@@ -2999,6 +3149,7 @@ function evaluate(ast, el, group = null, val = '', sets = null) {
     }
     case 'setcall': {
       if (!sets) throw new Unsupported(`${ast[1]}.${ast[2]}(): set-qualified aggregates need a query context`);
+      if (overMissingSet(ast, sets)) return '';     // no evaluation task in Overpass: an empty value inside an expression
       const [members, v] = ast[1] !== null ? sets(ast[1]) : [[], ''];
       const memo = ast[1] !== null ? sets.memo : undefined;
       if (!memo || !memoizable(ast, memo)) return call(ast[2], ast[3], null, members, v, sets);
@@ -3223,7 +3374,7 @@ const SCALAR_FUNCS = {
   keys: (a, el) => [...new Set(Object.keys(el.tags()))].sort(cpCmp).join(';'),
 };
 
-return { parseExpr, strtod, tryInt64, tryDouble, fmt, truthy, bindKey, evaluate };
+return { BELOW_32, decodeEscapes, NUMBER, checkOperands, parseExpr, strtod, tryInt64, tryDouble, fmt, truthy, bindKey, overMissingSet, evaluate };
 })();
 // ---- localize.js
 __m["localize.js"] = (() => {
@@ -3554,16 +3705,20 @@ __m["parse.js"] = (() => {
 // for Engine.run. Split out of engine.js; the engine imports parse().
 
 const { Unsupported } = __m["errors.js"];
-const { parseExpr, strtod } = __m["expr.js"];
+const { BELOW_32, NUMBER, checkOperands, decodeEscapes, parseExpr, strtod } = __m["expr.js"];
 
 function tokenize(src) {
   const toks = [];
-  const re = /\s+|\/\/[^\n]*|\/\*[\s\S]*?\*\/|"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|(-?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)|([A-Za-z_][A-Za-z0-9_]*)|(->|::|!=|!~|==|<=|>=|&&|\|\||~|=|[()\[\];,.:!<>{}+\-*\/%?|&^])/y;
+  const re = /\s+|\/\/[^\n]*|"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|(-?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)|([A-Za-z_][A-Za-z0-9_]*)|(->|::|!=|!~|==|<=|>=|&&|\|\||~|=|[()\[\];,.:!<>{}+\-*\/%?|&^])/y;
   // ql.py string(): a backslash keeps the next character (\n and \t are newline and tab)
-  const unescape = (s) => s.replace(/\\(.)/gs, (m, c) => (c === 'n' ? '\n' : c === 't' ? '\t' : c));
+  const unescape = (s) => { const v = decodeEscapes(s); if (v === null) throw new SyntaxError(BELOW_32); return v; };
+  // a /* is a comment only if a */ follows it (else its characters are tokens): known from the last */, so a
+  // run of open /*s costs one look each, not a scan to the end each (ql.py, expr._skip)
+  const lastClose = src.lastIndexOf('*/');
   let m;
   while (re.lastIndex < src.length) {
     const at = re.lastIndex;
+    if (src.startsWith('/*', at) && lastClose >= at + 2) { re.lastIndex = src.indexOf('*/', at + 2) + 2; continue; }
     if (!(m = re.exec(src))) {                    // any other character is a token of its own, as in Overpass
       toks.push({ t: 'p', v: String.fromCodePoint(src.codePointAt(at)), at, end: at + String.fromCodePoint(src.codePointAt(at)).length });
       re.lastIndex = toks.at(-1).end;
@@ -3591,7 +3746,7 @@ function regex(pattern, ci) {
 const QUERY_TYPES = { node: ['node'], way: ['way'], relation: ['relation'], rel: ['relation'],
   nwr: ['node', 'way', 'relation'], nw: ['node', 'way'], wr: ['way', 'relation'], nr: ['node', 'relation'], area: ['area'], derived: ['derived'] };
 // ql.py _RECURSION_RESULTS: what each recursion filter can produce
-const RECURSION_RESULTS = { r: [null, 'nodes, ways, or relations'], w: [['node'], 'nodes'], br: [['relation'], 'relations'],
+const RECURSION_RESULTS = { r: [['node', 'way', 'relation', 'nwr', 'nw', 'wr', 'nr'], 'nodes, ways, or relations'], w: [['node'], 'nodes'], br: [['relation'], 'relations'],
   bw: [['relation'], 'relations'], bn: [['way', 'relation'], 'ways or relations'] };
 
 // ---- settings ([out:…][timeout:…][bbox:…];), from the raw text as ql.py _settings does -----------------
@@ -3615,7 +3770,9 @@ function settingEnd(t, i) {
 
 /** Overpass's decode_json for a quoted token: \n \t \uXXXX, and \x for any other character x. */
 function decodeJson(t) {
-  return t.replace(/\\(u[0-9a-fA-F]{4}|.)/gs, (m, c) => c.length === 5 ? String.fromCharCode(parseInt(c.slice(1), 16)) : c === 'n' ? '\n' : c === 't' ? '\t' : c);
+  const v = decodeEscapes(t);
+  if (v === null) throw new SyntaxError(BELOW_32);
+  return v;
 }
 
 /** [out:csv(fields; header; separator)] (ql.py _csv_spec). */
@@ -3651,50 +3808,64 @@ function csvSpec(raw) {
   return { fields, header, sep };
 }
 
-/** output_popup_factory.cc: ("title"; [k=v][k2~re]; [k3]; "title key";) ... (ql.py _popup_spec). */
+// Overpass's tokens inside the popup settings (they come from the query's own tokenizer)
+const POPUP_TOK = new RegExp(`\\s*("(?:[^"\\\\]|\\\\.)*"?|'(?:[^'\\\\]|\\\\.)*'?|[A-Za-z_][A-Za-z0-9_]*|${NUMBER}|->|::|==|!=|\\|\\||&&|<<|<=|>>|>=|\\S)`, 'gu');
+const AFTER_POPUP = ']';                 // the token after the settings: `[out:popup(…)]`
+
+/** output_popup_factory.cc: ("title"; [k=v][k2~re]; [k3]; "title key";) ..., read token by token as Overpass does;
+ *  its first parse error is the error (ql.py _popup_spec). */
 function popupSpec(raw) {
-  const toks = [];
-  const re = /\s*(?:("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|(!=|[()\[\];!~=])|([^\s()\[\];!~="']+))/g;
-  let m;
-  while ((m = re.exec(raw)) && m[0] !== '') {
-    if (m[1]) toks.push(['s', m[1].slice(1, -1).replace(/\\"/g, '"').replace(/\\'/g, "'")]);
-    else if (m[2]) toks.push(['p', m[2]]);
-    else if (m[3]) toks.push(['s', m[3]]);
-  }
+  const toks = [...raw.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, ' ').matchAll(POPUP_TOK)].map(m => m[1]);
+  toks.push(AFTER_POPUP);
   let k = 0;
-  const peek = () => toks[k] ?? ['', ''];
-  const isTok = (t, v) => peek()[0] === t && peek()[1] === v;
-  const until = (stops, consume = true) => {
-    while (k < toks.length && !(toks[k][0] === 'p' && stops.includes(toks[k][1]))) k++;
-    if (consume && k < toks.length) k++;
+  const cur = () => toks[Math.min(k, toks.length - 1)];
+  const fail = msg => { throw new SyntaxError(`parse error: ${msg}`); };
+  /** tokenizer_utils.cc clear_until_after: the token must be one of `targets`. */
+  const clearUntilAfter = (targets, after = true) => {
+    if (!targets.includes(cur())) {
+      const q = targets.map(x => `'${x}'`);
+      const listed = q.length === 1 ? q[0] : q.length === 2 ? `${q[0]} or ${q[1]}`
+        : `${q.slice(0, -1).join(', ')}, or ${q.at(-1)} `;            // sic: two blanks before "expected"
+      fail(`${listed} expected - '${cur()}' found.`);
+    }
+    if (after) k++;
+  };
+  /** get_text_token: a quoted string (decoded), or a token starting with a letter, digit, `_` or -digit. */
+  const textToken = (what) => {
+    const tok = cur();
+    let text;
+    if (tok[0] === '"' || tok[0] === "'") {
+      text = decodeEscapes(tok.slice(1, -1));
+      if (text === null) throw new SyntaxError(BELOW_32);
+    } else if (/^(?:[A-Za-z0-9_]|-\d)/.test(tok)) text = tok;
+    else fail(`${what} expected - '${tok}' found.`);
+    k++;
+    return text;
   };
   const cats = [];
-  until(['(', ']'], false);
-  while (isTok('p', '(')) {
+  clearUntilAfter(['(', ']'], false);
+  while (cur() === '(') {
     k++;
-    const cat = { title: peek()[1], conjs: [], titleKey: '' };
-    k++;
-    if (isTok('p', ';')) until([';', ')'], true); else until([';', ')']);
-    while (isTok('p', '[')) {
+    const cat = { title: textToken('title'), conjs: [], titleKey: '' };
+    clearUntilAfter([';', ')']);
+    while (cur() === '[') {
       const conj = [];
-      while (isTok('p', '[')) {
+      while (cur() === '[') {
         k++;
-        if (peek()[0] !== 's') throw new SyntaxError(`parse error: Key expected - '${peek()[1]}' found.`);
-        const key = peek()[1];
-        k++;
+        const key = textToken('Key');
         let value = '.', straight = true;
-        until(['!', '~', '=', '!=', ']'], false);
-        if (isTok('p', '!')) { straight = false; k++; until(['~', '=', ']'], false); }
-        if ((peek()[1] === '=' || peek()[1] === '!=') && peek()[0] === 'p') { straight = peek()[1] === '='; k++; value = '^' + peek()[1] + '$'; k++; }
-        else if (isTok('p', '~')) { k++; value = peek()[1]; k++; }
-        until([']']);
+        clearUntilAfter(['!', '~', '=', '!=', ']'], false);
+        if (cur() === '!') { straight = false; k++; clearUntilAfter(['~', '=', ']'], false); }
+        if (cur() === '=' || cur() === '!=') { straight = cur() === '='; k++; value = '^' + textToken('Value') + '$'; }
+        else if (cur() === '~') { k++; value = textToken('Value'); }
+        clearUntilAfter([']']);
         conj.push([key, value, straight]);
       }
-      until([';']);
+      clearUntilAfter([';']);
       cat.conjs.push(conj);
     }
-    if (!isTok('p', ')')) { cat.titleKey = peek()[1]; k++; until([';']); }
-    until([')']);
+    if (cur() !== ')') { cat.titleKey = textToken('title key'); clearUntilAfter([';']); }
+    clearUntilAfter([')']);
     cats.push(cat);
   }
   return cats;
@@ -3715,7 +3886,7 @@ function numberWithSuffix(text) {
 }
 
 // A token as Overpass's tokenizer reads it (for "X expected - Y found" and unquoted setting values)
-const FOUND = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[A-Za-z_][A-Za-z_0-9]*|[-+]?(?:\d+\.?\d*|\.\d+)|->|::|\S/;
+const FOUND = new RegExp(`"(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*'|[A-Za-z_][A-Za-z_0-9]*|${NUMBER}|->|::|\\S`);
 
 const SETTING_NUMBER_ERROR = a => `static error: For the attribute "${a}" of the element "osm-script" the only allowed values are positive integers optionally with suffix "ki", "Mi", or "Gi".`;
 
@@ -3753,6 +3924,8 @@ function parseSettings(src) {
       if (vals.some(Number.isNaN)) throw new SyntaxError('expected [bbox:south,west,north,east]');
       if (!(vals[0] >= -90 && vals[0] <= 90 && vals[2] >= -90 && vals[2] <= 90)) throw new SyntaxError('static error: Latitudes in bounding boxes must be between -90.0 and 90.0.');
       if (!(vals[1] >= -180 && vals[1] <= 180 && vals[3] >= -180 && vals[3] <= 180)) throw new SyntaxError('static error: Longitudes in bounding boxes must be between -180.0 and 180.0.');
+      // Overpass checks no order here and then reads the box as none (Bbox_Double::valid); refused as its bbox filter is refused
+      if (vals[2] < vals[0]) throw new SyntaxError('static error: In [bbox:south,west,north,east], north must be greater than or equal to south.');
       const [sv, w, n, e] = vals;
       settings.bbox = { kind: 'bbox', s: sv, w, n, e };
       i = j;
@@ -3788,6 +3961,16 @@ const AROUND_LAT_ERROR = 'static error: For the attribute "lat" of the element "
 const AROUND_LON_ERROR = 'static error: For the attribute "lon" of the element "around" the only ' +
   'allowed values are floats between -1800.0 and 180.0 or an empty value.';          // sic, as Overpass says it
 
+/** recurse.cc: the tokens after `:` are joined with commas, split again and read with atoll, so a quoted "1,-1" is
+ *  two positions; a piece without leading digits is 0, an invalid position (ql.py _atoll_positions). */
+function atollPositions(tok) {
+  return tok.split(',').map(piece => {
+    const m = /^\s*[-+]?\d+/.exec(piece);
+    if (!m || Number(m[0]) === 0) throw new SyntaxError(`static error: Invalid pos '${piece}' in positions list.`);
+    return Number(m[0]);
+  });
+}
+
 /** `istream >> double`: [value, position, stream still good]. A failed read gives 0 and a bad stream; reaching
  *  the end of the text also leaves it not good (eofbit) (ql.py _stream_double). */
 function streamDouble(text, pos) {
@@ -3803,11 +3986,25 @@ function aroundPoint(lat, lon) {
   return [lat, lon];
 }
 
+// map_ql_parser.cc parse_statement: a statement at depth 1024 is refused. Unions, differences, foreach and for add
+// 2 to the depth of the statements inside them, complete and if add 1: at most 511 nested unions (ql.py _MAX_DEPTH).
+const MAX_DEPTH = 1024;
+const MAX_POSITIONS = 100;           // in one (w:…) or (bn:…) list (ql.py _MAX_POSITIONS); real queries name one or two
+// make/convert: `::=…` or `set::=…` (sticky: read where the parser is, without a copy of the rest of the text)
+const GENERIC_KEY = /(?:([A-Za-z_][A-Za-z_0-9]*)\s*)?::\s*=/y;
+const NAME = /[A-Za-z_][A-Za-z0-9_]*/y;
+// complete.cc: the maximum loop number, read with atoi
+const MAX_COMPLETE_LOOPS = 1048576, DEFAULT_COMPLETE_LOOPS = 4096;
+/** C atoi: blanks, a sign and digits; anything else ends it (0 if there are no digits). */
+const atoi = (text) => { const m = /^\s*([-+]?\d+)/.exec(String(text)); return m ? Number(m[1]) : 0; };
+
 function parse(src) {
   const { settings, rest } = parseSettings(src);
   const body = src.slice(rest);
   const toks = tokenize(body);
   let i = 0;
+  let depth = 0;                       // Overpass's nesting depth (MAX_DEPTH)
+  let lineAt = [0, 1];                 // (position, its line) of the last statement, for statement()
   const peek = (k = 0) => toks[i + k];
   const isP = (v, k = 0) => peek(k)?.t === 'p' && peek(k).v === v;
   const isId = (v, k = 0) => peek(k)?.t === 'id' && peek(k).v === v;
@@ -3825,7 +4022,12 @@ function parse(src) {
     return word();
   };
   // around.cc reads its arguments through C atof: a placeholder such as `latNode1` is 0 (ql.py _atof)
-  const atof = () => { const neg = isP('-') ? (i++, -1) : 1; const [v, end] = strtod(word()); return end ? neg * v : 0; };
+  const atof = () => {
+    const neg = isP('-') ? (i++, -1) : 1;
+    if (isP('.') && peek(1)?.t === 'num' && peek(1).at === peek().end) { i++; return neg * Number('.' + word()); }   // .5
+    const [v, end] = strtod(word());
+    return end ? neg * v : 0;
+  };
   // Unquoted keys and values are letters, digits and '_' only, as in Overpass: ["addr:street"] needs the
   // quotes, and [addr:street] is a parse error there too (ql.py _UNQUOTED).
   const tagWord = () => {
@@ -3857,17 +4059,19 @@ function parse(src) {
     return out;
   };
   /** The statements of a block: `{ … }` or `( … )` (a block left open at the end of the query still runs). */
-  const blockBody = () => {
+  const blockBody = (levels) => {      // foreach/for add 2 to the depth, complete/if add 1
     const close = isP('{') ? '}' : isP('(') ? ')' : null;
     if (!close) throw new SyntaxError(`parse error: '(' or '{' expected - '${found()}' found.`);
     i++;
     const out = [];
+    depth += levels;
     while (!isP(close)) {
-      if (!peek()) return out;
+      if (!peek()) { depth -= levels; return out; }
       const st = statement();
       endStatement(st);
       out.push(st);
     }
+    depth -= levels;
     i++;
     return out;
   };
@@ -3878,6 +4082,7 @@ function parse(src) {
     if (peek().t !== 'id') throw new SyntaxError(`parse error: Element class name expected - '${found()}' found.`);
     const type = word();
     let pos = toks[i - 1].end;
+    checkOperands(body, pos, false);
     const ws = () => { const m = /^(?:\s+|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*/.exec(body.slice(pos)); pos += m[0].length; };
     const stringlike = (stop) => {
       ws();
@@ -3901,24 +4106,26 @@ function parse(src) {
       pos = end;
       return ast;
     };
-    const assigns = [];
+    const assigns = [], valued = new Set();          // keys given a value so far (a make can list thousands)
     ws();
     while (!(body[pos] === ';' || body.startsWith('->', pos))) {
       // `::=…` (every key of the element) or `set::=…` (every key in that set), blanks allowed between the
       // tokens; `::id=` and `::geom=` are special properties instead (set_prop.cc)
-      const generic = /^(?:([A-Za-z_][A-Za-z_0-9]*)\s*)?::\s*=/.exec(body.slice(pos));
+      GENERIC_KEY.lastIndex = pos;
+      const generic = GENERIC_KEY.exec(body);
       if (generic) {
         const keysFrom = generic[1] ?? null;
         if (kind === 'make' && keysFrom === null) throw new SyntaxError('parse error: The generic tag set property can only be called from convert');
         pos += generic[0].length;
-        if (assigns.some(a => a.key === '::=')) throw new SyntaxError(`static error: A ${kind} statement can have at most one any-key set-prop statement.`);
+        if (valued.has('::=')) throw new SyntaxError(`static error: A ${kind} statement can have at most one any-key set-prop statement.`);
         assigns.push({ key: '::=', expr: assignedValue('string'), keysFrom });
+        valued.add('::=');
       } else if (body[pos] === '!') {
         pos++;
         assigns.push({ key: stringlike('=,;-'), expr: null });
       } else {
         let key;
-        if (body.startsWith('::', pos)) { pos += 2; ws(); const m = /^[A-Za-z_][A-Za-z0-9_]*/.exec(body.slice(pos)); if (!m) throw new SyntaxError('expected a name after ::'); key = '::' + m[0]; pos += m[0].length; }
+        if (body.startsWith('::', pos)) { pos += 2; ws(); NAME.lastIndex = pos; const m = NAME.exec(body); if (!m) throw new SyntaxError('expected a name after ::'); key = '::' + m[0]; pos += m[0].length; }
         else {
           ws();
           const quoted = body[pos] === '"' || body[pos] === "'";
@@ -3931,11 +4138,12 @@ function parse(src) {
         pos++;
         if (key.startsWith('::') && key !== '::id' && key !== '::geom') throw new SyntaxError('parse error: The only allowed special properties are "id" and "geometry"');
         const ast = assignedValue(key === '::geom' ? 'geometry' : 'string');
-        if ((key === '::id' || key === '::geom') && assigns.some(a => a.key === key)) {     // Overpass says "make" for convert's ::geom
+        if ((key === '::id' || key === '::geom') && valued.has(key)) {     // Overpass says "make" for convert's ::geom
           throw new SyntaxError(`static error: A ${key === '::id' ? kind : 'make'} statement can have at most one set-prop statement of subtype setting ${key === '::id' ? 'the id' : 'the geometry'}.`);
         }
-        if (!key.startsWith('::') && assigns.some(a => a.key === key && a.expr)) throw new SyntaxError(`static error: A key cannot be added twice to an element: "${key}"`);
+        if (!key.startsWith('::') && valued.has(key)) throw new SyntaxError(`static error: A key cannot be added twice to an element: "${key}"`);
         assigns.push({ key, expr: ast });
+        valued.add(key);
       }
       ws();
       if (body[pos] === ',') { pos++; ws(); } else break;
@@ -3947,6 +4155,7 @@ function parse(src) {
   /** An expression in parentheses after for/if, read from the raw text. */
   const parenExpr = (containerOk) => {
     expect('(');
+    checkOperands(body, toks[i - 1].end, true);
     const { ast, end } = parseExpr(body, toks[i - 1].end, 'string', containerOk, containerOk);   // for: per element; if: once
     while (i < toks.length && toks[i].at < end) i++;
     expect(')');
@@ -3994,9 +4203,12 @@ function parse(src) {
   /** One statement, with `line` (where it starts; not enumerable) for runtime errors: Overpass names the
    *  statement and its line ('Query timed out in "query" at line 3 …', ql.py _statement). */
   function statement() {
+    if (depth >= MAX_DEPTH) throw new SyntaxError('parse error: Nesting of statements is limited to 1023 levels');
     const at = rest + (peek()?.at ?? 0);
-    let line = 1;
-    for (let j = src.indexOf('\n'); j !== -1 && j < at; j = src.indexOf('\n', j + 1)) line++;
+    if (at < lineAt[0]) lineAt = [0, 1];           // statements are read forward: newlines counted on (linear)
+    let line = lineAt[1];
+    for (let j = src.indexOf('\n', lineAt[0]); j !== -1 && j < at; j = src.indexOf('\n', j + 1)) line++;
+    lineAt = [at, line];
     const st = statementBody();
     Object.defineProperty(st, 'line', { value: line, enumerable: false });
     return st;
@@ -4038,18 +4250,33 @@ function parse(src) {
     let sign = '+', diff = false;
     while (!isP(')')) {
       if (!peek()) throw new SyntaxError(diff ? 'parse error: difference always requires two operands' : 'parse error: Unexpected end of input.');   // left open
+      const glued = isP('-') && peek(1)?.at === peek().end ? new RegExp(`^(?:${NUMBER})`).exec(body.slice(peek().at)) : null;
+      if (glued && glued[0].length > 1) throw new SyntaxError(`parse error: Unknown type "${glued[0]}"`);  // `-.a`: one token
       if (isP('-')) {
         if (items.length !== 1 || diff) throw new SyntaxError(diff ? 'parse error: difference always requires two operands' : 'parse error: Unknown type "-"');
         i++; sign = '-'; diff = true; continue;
       }
       if (diff && items.length === 2) throw new SyntaxError('parse error: difference always requires two operands');
+      depth += 2;
       const st = statement();
+      depth -= 2;
       endStatement(st);
       items.push({ sign, st });
       sign = '+';
     }
     expect(')');
-    return { kind: 'union', items, into: target() };
+    const into = target();
+    noOutputInside(diff ? 'difference' : 'union', items.map(x => x.st));
+    return { kind: 'union', items, into };
+  }
+
+  /** union.cc, difference.cc add_statement: a statement with no result set (out, if) is a static error, reported
+   *  when the union or difference is complete. */
+  function noOutputInside(parent, sts) {
+    for (const st of sts) {
+      const name = st.kind === 'out' ? 'print' : st.kind === 'if' ? 'if' : null;
+      if (name) throw new SyntaxError(`static error: Element "${name}" cannot be subelement of element "${parent}".`);
+    }
   }
 
   /** foreach[.in][->.var] { … }   for[.in][->.var] (expr) { … } */
@@ -4058,18 +4285,18 @@ function parse(src) {
     let from = '_';
     if (isP('.')) { i++; from = setName(); }
     const into = target();
-    if (kw === 'foreach') return { kind: 'foreach', from, into, body: blockBody(), block: true };
+    if (kw === 'foreach') return { kind: 'foreach', from, into, body: blockBody(2), block: true };
     const key = parenExpr(true);
-    return { kind: 'for', from, into, key, body: blockBody(), block: true };
+    return { kind: 'for', from, into, key, body: blockBody(2), block: true };
   }
 
   /** if (expr) { … } else { … } */
   function ifStatement() {
     i++;
     const cond = parenExpr(false);
-    const then = blockBody();
+    const then = blockBody(1);
     let orelse = [];
-    if (isId('else')) { i++; orelse = blockBody(); }
+    if (isId('else')) { i++; orelse = blockBody(1); }
     return { kind: 'if', cond, then, orelse, into: '_', block: true };
   }
 
@@ -4110,24 +4337,35 @@ function parse(src) {
     return { kind: 'local', from, mode, bbox, into: target() };
   }
 
-  /** [.in] complete[(max)][.in][->.out] { … } */
+  /** map_ql_parser.cc parse_complete: `complete`, then `(maximum loop number)`, `.from`, `->.into` and the body, in
+   *  that order. A `(` right after `complete` is always the number, never a body (ql.py _complete). */
   function completeStatement(from) {
     i++;
-    let into = '_', maxnum = 4096;
-    for (let k = 0; k < 3; k++) {
-      if (isP('->')) into = target();
-      else if (isP('.') && from === '_') { i++; from = setName(); }
-      else if (isP('(')) {
-        i++;
-        if (peek() && !isP(')', 1)) { i++; expect(')'); }
-        const t = peek();
-        if (!t || t.t !== 'num' || !/^\d+$/.test(t.v) || Number(t.v) < 1 || Number(t.v) > 1048576 || !isP(')', 1)) {
-          throw new SyntaxError('static error: Maximum loop number for complete must be an integer between "1" and "1048576".');
-        }
-        maxnum = Math.trunc(num()); expect(')');
+    let maxnum = DEFAULT_COMPLETE_LOOPS;
+    if (isP('(')) {
+      i++;
+      const raw = textToken('maximum loop number');
+      expect(')');
+      const n = atoi(raw);
+      if (!(n >= 1 && n <= MAX_COMPLETE_LOOPS)) {
+        throw new SyntaxError(`static error: Maximum loop number for complete must be an integer between "1" and "${MAX_COMPLETE_LOOPS}".`);
       }
+      maxnum = n;
     }
-    return { kind: 'complete', from, into, maxnum, body: blockBody(), block: true };
+    if (isP('.') && from === '_') { i++; from = setName(); }
+    const into = target();
+    return { kind: 'complete', from, into, maxnum, body: blockBody(1), block: true };
+  }
+
+  /** tokenizer_utils.cc get_text_token: a quoted string, or a token that starts with a letter, a digit, `_`, or a
+   *  minus and a digit. */
+  function textToken(what) {
+    const t = peek();
+    if (!t || !(t.t === 'str' || t.t === 'id' || (t.t === 'num' && /^-?\d/.test(t.v)))) {
+      throw new SyntaxError(`parse error: ${what} expected - '${found()}' found.`);
+    }
+    i++;
+    return t.v;
   }
 
   /** type[.in…][filter…][->.out]: a query, its filters in brackets or parentheses */
@@ -4154,6 +4392,11 @@ function parse(src) {
     return q;
   }
 
+  /** query.cc (Has_Kv_Statement): a tag filter needs a key, or a key regex, that isn't empty (ql.py _nonempty_key). */
+  const nonemptyKey = (key) => {
+    if (key === '') throw new SyntaxError('static error: For the attribute "k" of the element "has-kv" the only allowed values are non-empty strings.');
+    return key;
+  };
   /** [k] [!k] [k=v] [k!=v] [k~re] [k!~re] (,i) and [~"key"~"value"(,i)] */
   function tagFilter(q) {
     i++;
@@ -4161,7 +4404,7 @@ function parse(src) {
     if (isP('!')) { i++; neg = true; }
     if (isP('~')) {                                         // [~"key"~"value"(,i)]
       i++;
-      const kre = word();
+      const kre = nonemptyKey(word());
       expect('~');
       const vre = word();
       let ci = false;
@@ -4171,25 +4414,30 @@ function parse(src) {
       return;
     }
     const key = tagWord();
-    if (isP(']')) { i++; q.filters.push({ kind: neg ? 'nokey' : 'key', key }); return; }
-    if (neg) throw new SyntaxError('[!k=…] is invalid');
+    if (isP(']')) { i++; q.filters.push({ kind: neg ? 'nokey' : 'key', key: nonemptyKey(key) }); return; }
+    if (neg) throw new SyntaxError(`parse error: ']' expected - '${found()}' found.`);
     if (!['=', '!=', '~', '!~'].some(o => isP(o))) throw new SyntaxError(`parse error: '!', '~', '=', '!=', or ']'  expected - '${found()}' found.`);
     const op = toks[i++].v;
     const value = tagWord();
     let ci = false;
-    if (isP(',')) { i++; if (word() !== 'i') throw new SyntaxError('expected i'); ci = true; }
+    if (isP(',') && (op === '~' || op === '!~')) { i++; if (word() !== 'i') throw new SyntaxError('expected i'); ci = true; }
     expect(']');
     if (op === '=' || op === '!=') {
       if (value === '') return;                                    // [k=""] adds no filter (3.1)
-      q.filters.push({ kind: op === '=' ? 'eq' : 'ne', key, value });
+      q.filters.push({ kind: op === '=' ? 'eq' : 'ne', key: nonemptyKey(key), value });
     } else if (op === '~' || op === '!~') {
-      q.filters.push({ kind: op === '~' ? 're' : 'nre', key, re: regex(value, ci) });
+      q.filters.push({ kind: op === '~' ? 're' : 'nre', key: nonemptyKey(key), re: regex(value, ci) });
     } else throw new SyntaxError(`operator ${op}`);
   }
 
   /** ( … ): an input set, a recursion, or the filter named by its first word (PAREN_FILTERS), else a bbox or IDs */
   function parenFilter(q) {
+    checkOperands(body, peek().end, true);
     i++;                                                           // '('
+    const glued = peek(1)?.at === peek()?.end;
+    if ((isP('.') && glued && peek(1).t === 'num' && /^\d/.test(peek(1).v)) || isP('-') || isP('+')) {
+      throw new SyntaxError('parse error: Unknown query clause');  // statement.cc: a bbox or ID starts with a digit or -digit
+    }
     if (isP('.')) { i++; q.inputs.push(word()); expect(')'); return; }      // (.set): an input set
     if (isP('<') || isP('>')) {                                    // (<) (>>.w): recursion as a filter
       const op = recOp();
@@ -4259,10 +4507,8 @@ function parse(src) {
       else if (w === 'w' || typeName === 'way') {                      // ... node positions for ways
         positions = [];
         do {
-          if (peek()?.t === 'str' || peek()?.t === 'id') {           // atoll: 0 (refused) or the leading digits
-            const tok = word(), m = /^\s*[-+]?\d+/.exec(tok);
-            if (!m || Number(m[0]) === 0) throw new SyntaxError(`static error: Invalid pos '${tok}' in positions list.`);
-            positions.push([Number(m[0]), Number(m[0])]);
+          if (peek()?.t === 'str' || peek()?.t === 'id') {           // a word or a quoted string
+            for (const p of atollPositions(word())) positions.push([p, p]);
             continue;
           }
           const raw = (isP('-') ? '-' : '') + (peek(isP('-') ? 1 : 0)?.v ?? '');
@@ -4273,7 +4519,10 @@ function parse(src) {
           else if (peek()?.t === 'num' && peek().v.startsWith('-')) b = Number(word().slice(1));   // 2-3 (tokenized as 2, -3)
           positions.push([a, b]);
         } while (isP(',') && (i++, true));
-      } else word();                                              // neither (bn on wr): Overpass ignores it
+        if (positions.length > MAX_POSITIONS) throw new SyntaxError(`static error: A positions list can have at most ${MAX_POSITIONS} entries.`);
+      } else if (w === 'bn' && q.typeName === 'wr') {
+        throw new SyntaxError("parse error: A recursion of type 'bn' cannot have restrictions.");
+      } else word();                                              // bw, br on a wrong type: refused below
     }
     expect(')');
     const ok = RECURSION_RESULTS[w][0];
@@ -4289,7 +4538,14 @@ function parse(src) {
     id(q) { i++; expect(':'); if (peek()?.t !== 'num' && !isP('-')) positiveIds([0]); q.filters.push({ kind: 'ids', ids: positiveIds(intList()) }); expect(')'); },
     area(q) {                                                    // (area:id,…) or (area[.set])
       i++;
-      if (isP(':')) { i++; q.filters.push({ kind: 'areaIds', ids: intList() }); }
+      if (isP(':')) {
+        i++;
+        const ids = intList();
+        if (ids.length === 1 && ids[0] <= 0) {                     // area_query.cc: one ID, read with atoll
+          throw new SyntaxError('static error: For the attribute "ref" of the element "area-query" the only allowed values are positive integers.');
+        }
+        q.filters.push({ kind: 'areaIds', ids });
+      }
       else { let set = '_'; if (isP('.')) { i++; set = word(); } q.filters.push({ kind: 'inArea', set }); }
       expect(')');
     },
@@ -4430,12 +4686,13 @@ const py = (q, k) => q.xy[2 * (q.s + (k === q.n ? 0 : k)) + 1];
 const partPoints = (q) => { const out = []; for (let k = 0, c = partCount(q); k < c; k++) out.push([px(q, k), py(q, k)]); return out; };
 const ipoint = ([x, y]) => [ilat(latFromY(y)), ilon(lonFromX(x))];
 
-const POSITIVE_TAG_KINDS = ['key', 'nokey', 'eq', 're', 'nre', 'likelike'];      // [!k] and !~ count; != alone doesn't
+const POSITIVE_TAG_KINDS = ['key', 'nokey', 'eq', 'ne', 're', 'nre', 'likelike'];   // [k!=v] too reads every element, no remark
 const acceptsUntagged = (tags) => tags.every(t => t.kind === 'nokey' || t.kind === 'ne' || t.kind === 'nre');
 // query.py STANDALONE_CRITERIA: a statement with this single filter (no tags, no input) isn't a query
 // statement, so the global [bbox:] doesn't apply to it
 const STANDALONE = { ids: (t) => ['node', 'way', 'relation'].includes(t), bbox: (t) => t === 'node',
-  around: (t) => t === 'node', poly: (t) => t === 'node', pivot: (t) => t === 'node', rel: (t) => t !== 'nwr' };
+  around: (t) => t === 'node', poly: (t) => t === 'node', pivot: (t) => t === 'node', rel: (t) => t !== 'nwr',
+  waycount: (t) => t !== 'nwr' };
 const TYPE_INDEX_OF = { node: 0, way: 1, relation: 2 };
 
 // ---- out … geom(s,w,n,e) (output.py)
@@ -4606,12 +4863,70 @@ __m["engine-query.js"] = (() => {
 const { ANY_NEAR_MAX_CELLS, AREA, POSITIVE_TAG_KINDS, SLOT, STANDALONE, TYPE_INDEX_OF, acceptsUntagged, cartesian, compileTags, cross, decoded, gcd, isArea, isDerived, isVnode, keyedFeatures, lineDistance, partMeetsBox, partPoints, px, py, segmentsIntersect } = __m["engine-base.js"];
 const { F_DUPLICATE, F_NODE_IDS } = __m["tes.js"];
 const { OUTSIDE, PolygonArea } = __m["areas.js"];
-const { RuntimeQLError, Unsupported } = __m["errors.js"];
+const { Unsupported } = __m["errors.js"];
 const { evaluate, truthy } = __m["expr.js"];
 const { featureMeetsBox, featuresInBoxEstimate, forEachInBox } = __m["spatial.js"];
 const { latFromY, lonFromX, xFromLon, yFromLat } = __m["bundle.js"];
 const { WORLD_WIDTH, bboxParts, lonSpans, unwrapped } = __m["antimeridian.js"];
 const { typeBegin, typeEnd } = __m["store.js"];
+
+// A (poly:) edge is split until the middle of each piece, drawn straight in degrees, is this close to its Mercator
+// chord: one unit of the integer Mercator grid (about 5 mm at 56°N), which rounds every point by up to half a
+// unit. It is halved at most POLY_EDGE_MAX_SPLITS times (straightInDegrees; spatial.py _straight_in_degrees).
+const POLY_EDGE_TOLERANCE = 1;
+const POLY_EDGE_MAX_SPLITS = 16;
+const mercator = ([la, lo]) => [xFromLon(lo), yFromLat(la)];
+
+/** A (poly:) ring's Mercator points, its long edges split so that they follow Overpass's edges, which are straight
+ *  in degrees (type_area.h splits them at its index tiles, on the straight line). An edge straight in Mercator is
+ *  off: from 0.5°N to 55.91°N, 8 m at 55.76°N (spatial.py _straight_in_degrees). `tick` per point: long edges
+ *  make many (82 edges round the world, 490,934), so the timeout and Stop apply. */
+function straightInDegrees(coords, tick = () => {}) {
+  const pts = [...coords];
+  if (pts[0][0] !== pts.at(-1)[0] || pts[0][1] !== pts.at(-1)[1]) pts.push(pts[0]);
+  const out = [];
+  for (let k = 0; k + 1 < pts.length; k++) {
+    const a = pts[k], b = pts[k + 1];
+    // Mercator bends one way on each side of the equator: an edge across it is split there first
+    const pieces = a[0] * b[0] < 0 ? (e => [[a, e], [e, b]])([0, a[1] + (b[1] - a[1]) * a[0] / (a[0] - b[0])]) : [[a, b]];
+    for (const [p, q] of pieces) {
+      const mp = mercator(p);
+      out.push(mp);
+      splitEdge(p, q, mp, mercator(q), POLY_EDGE_MAX_SPLITS, out, tick);
+    }
+  }
+  out.push(out[0]);
+  return out;
+}
+
+/** Push the Mercator points that keep the edge a-b (degrees) within POLY_EDGE_TOLERANCE of the Mercator chords
+ *  between them, a and b excluded. On one side of the equator the edge bends one way in Mercator, so its middle is
+ *  where it's farthest from the chord. */
+function splitEdge(a, b, ma, mb, splits, out, tick) {
+  if (splits === 0) return;
+  const m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], mm = mercator(m);
+  if (offChord(mm, ma, mb) <= POLY_EDGE_TOLERANCE) return;
+  splitEdge(a, m, ma, mm, splits - 1, out, tick);
+  out.push(mm);
+  tick();
+  splitEdge(m, b, mm, mb, splits - 1, out, tick);
+}
+
+/** The distance from p to the line through a and b. */
+function offChord(p, a, b) {
+  const dx = b[0] - a[0], dy = b[1] - a[1], length = Math.hypot(dx, dy);
+  if (length === 0) return Math.hypot(p[0] - a[0], p[1] - a[1]);
+  return Math.abs(dx * (p[1] - a[1]) - dy * (p[0] - a[0])) / length;
+}
+
+/** `(w.x:2-4)`: the way's nodes at 1-based positions; negative positions count from the end (recursion.py
+ *  _pick_positions). No positions: all of them. */
+function pickPositions(nodes, positions) {
+  if (!positions) return nodes;
+  const n = nodes.length, picked = new Set();
+  for (let [a, b] of positions) { a = a > 0 ? a : n + a + 1; b = b > 0 ? b : n + b + 1; for (let k = Math.max(a, 1); k <= Math.min(b, n); k++) picked.add(k); }   // only positions the way has
+  return nodes.filter((_, k) => picked.has(k + 1));
+}
 
 class QueryMethods {
 
@@ -4641,8 +4956,9 @@ class QueryMethods {
     }
     const standalone = !q.inputs.length && q.filters.length === 1 && STANDALONE[q.filters[0].kind]?.(q.typeName === 'rel' ? 'relation' : q.typeName);
     if (ctx.bbox && !standalone) spatial.push(ctx.bbox);      // [bbox:] constrains every *query* statement
+    // only (if:): Overpass reports "Filters too weak" and reads every element anyway (query.cc)
     if (!(spatial.length || ids.length || q.inputs.length || rels.length || recursions.length || tags.some(t => POSITIVE_TAG_KINDS.includes(t.kind)))) {
-      throw new RuntimeQLError('runtime error: Filters too weak in query statement: specify in addition a bbox, a tag filter, or similar.');
+      ctx.remark ??= 'runtime error: Filters too weak in query statement: specify in addition a bbox, a tag filter, or similar.';
     }
     const tests = isAreaQuery ? [] : spatial.map(f => this.spatialTest(f, ctx));
     if (tests.some(t => t.empty)) return new Set();
@@ -4766,10 +5082,12 @@ class QueryMethods {
       // edges across the 180° meridian go the short way (Overpass's rule): the ring is unwrapped past ±180°, and
       // tested together with its copy one world width over, which covers the other side
       const coords = unwrapped(flt.coords) ?? flt.coords;
-      const ring = coords.map(([la, lo]) => [xFromLon(lo), yFromLat(la)]);
+      const ring = straightInDegrees(coords, () => this.tick());
       if (ring[0][0] !== ring[ring.length - 1][0] || ring[0][1] !== ring[ring.length - 1][1]) ring.push(ring[0]);
       if (ring.length < 4) return { box: null, test: () => false, empty: true };
-      const xs = ring.map(p => p[0]), shift = Math.max(...xs) > xFromLon(180) ? -WORLD_WIDTH : Math.min(...xs) < xFromLon(-180) ? WORLD_WIDTH : 0;
+      let maxX = -Infinity, minX = Infinity;
+      for (const [x] of ring) { if (x > maxX) maxX = x; if (x < minX) minX = x; }
+      const shift = maxX > xFromLon(180) ? -WORLD_WIDTH : minX < xFromLon(-180) ? WORLD_WIDTH : 0;
       const polys = [new PolygonArea([ring])];
       if (shift) polys.push(new PolygonArea([ring.map(([x, y]) => [x + shift, y])]));
       const misses = (b, pb) => b.maxX < pb.minX || b.minX > pb.maxX || b.maxY < pb.minY || b.minY > pb.maxY;
@@ -4928,13 +5246,7 @@ class QueryMethods {
     if (f.rel === 'w') {
       for (const r of src) {
         if (this.typeOf(r) !== 1) continue;
-        let nodes = this.wayNodes(r);
-        if (f.positions) {
-          const n = nodes.length, picked = new Set();
-          for (let [a, b] of f.positions) { a = a > 0 ? a : n + a + 1; b = b > 0 ? b : n + b + 1; for (let k = a; k <= b; k++) picked.add(k); }
-          nodes = nodes.filter((_, k) => picked.has(k + 1));
-        }
-        found.push(...nodes);
+        found.push(...pickPositions(this.wayNodes(r), f.positions));
       }
     } else if (f.rel === 'r') {
       for (const r of src) {
@@ -4944,13 +5256,32 @@ class QueryMethods {
         if (info.missing) ctx.notes.add('Some relation members are in tiles that are not loaded.');
       }
     } else if (f.rel === 'bn') {
-      found.push(...this.parentsUnion(src.filter(r => this.typeOf(r) === 0)));
+      const nodes = src.filter(r => this.typeOf(r) === 0), ids = new Set(nodes);
+      let parents = [...this.parentsUnion(nodes)];
+      if (f.positions) {                     // way(bn:2): ways with one of these nodes at that position
+        parents = parents.filter(p => this.typeOf(p) !== 1 || pickPositions(this.wayNodes(p), f.positions).some(n => ids.has(n)));
+      }
+      if (f.role !== null) {                 // rel(bn:"via"): relations with one of these nodes in that role
+        parents = parents.filter(p => this.typeOf(p) !== 2 || this.hasMember(p, 0, ids, f.role));
+      }
+      for (const p of parents) found.push(p);
     } else {
       const want = f.rel === 'bw' ? 1 : 2;
-      for (const r of src) if (this.typeOf(r) === want) found.push(...this.parentRelations(r));
+      const members = src.filter(r => this.typeOf(r) === want);
+      const parents = members.flatMap(r => this.parentRelations(r));
+      const ids = new Set(members);
+      for (const p of parents) if (f.role === null || this.hasMember(p, want, ids, f.role)) found.push(p);
     }
     const allowed = types.map(t => TYPE_INDEX_OF[t] ?? -1);
     return new Set(found.filter(r => allowed.includes(this.typeOf(r))));
+  }
+  /** has_a_child_with_id_and_role (abstract_processing.h): a member of that type (0 node, 1 way, 2 relation),
+   *  one of `ids`, in that role. */
+  hasMember(rel, type, ids, role) {
+    return this.memberRefs(this.tileOf(rel), this.indexOf(rel)).some(m => {
+      const r = this.canon(m.ref);
+      return m.role === role && this.typeOf(r) === type && ids.has(r);
+    });
   }
 }
 
@@ -4989,8 +5320,8 @@ class AreaMethods {
     this.requireComplete(r, 'Area');
     if (this.tag(r, 'geodesk:missing_members') !== undefined) {
       const name = this.tag(r, 'name');
-      ctx.notes.add(`relation ${this.idOf(r)}${name ? ` (${name})` : ''} matches but is cut by the edge of this GOL's ` +
-        "extract, so it has no area here; use a GOL that contains all of it.");
+      ctx.notes.add(`relation ${this.idOf(r)}${name ? ` (${name})` : ''} matches but is cut by the edge of this library's ` +
+        "extract, so it has no area here; use a library that contains all of it.");
     }
     return false;
   }
@@ -5190,9 +5521,9 @@ class AreaMethods {
     }
     if (cut.size) {
       const names = [...cut].sort((a, b) => a[0] - b[0]).map(([id, n]) => `relation ${id}` + (n ? ` (${n})` : ''));
-      ctx.notes.add(`is_in leaves out ${cut.size} area(s) cut by the edge of this GOL's extract, as Overpass would on ` +
+      ctx.notes.add(`is_in leaves out ${cut.size} area(s) cut by the edge of this library's extract, as Overpass would on ` +
         `the same extract: ${names.slice(0, 5).join(', ')}; ` +
-        (cut.size === 1 ? 'a GOL that holds it whole lists it.' : 'a GOL that holds them whole lists them.'));
+        (cut.size === 1 ? 'a library that holds it whole lists it.' : 'a library that holds them whole lists them.'));
     }
     return out;
   }
@@ -5387,7 +5718,7 @@ __m["engine-make.js"] = (() => {
 const { DERIVED, decoded, isArea, isDerived, isVnode, partPoints } = __m["engine-base.js"];
 const { F_NODE_IDS, TYPES } = __m["tes.js"];
 const { cpCompare } = __m["text.js"];
-const { bindKey, evaluate, truthy, tryInt64 } = __m["expr.js"];
+const { bindKey, evaluate, overMissingSet, truthy, tryInt64 } = __m["expr.js"];
 const { latFromY, lonFromX } = __m["bundle.js"];
 const G = __m["geometry.js"];
 
@@ -5399,7 +5730,7 @@ class MakeMethods {
     const orderMatters = st.make === 'convert' || JSON.stringify(st.assigns).includes('"gcat"');
     const src = orderMatters ? this.storageOrder(items) : [...items];
     const out = new Set();
-    if (st.make === 'convert') for (const r of src) { const el = this.elem(r); this.derive(st, el, null, el.tags(), ctx, out); }
+    if (st.make === 'convert') for (const r of src) { this.tick(); const el = this.elem(r); this.derive(st, el, null, el.tags(), ctx, out); }
     else this.derive(st, null, src.map(r => this.elem(r)), {}, ctx, out);
     return out;
   }
@@ -5416,7 +5747,7 @@ class MakeMethods {
       else if (a.expr === null || a.expr === undefined) continue;
       else if (a.key === '::id') { const v = tryInt64(ev(a.expr)); id = v === null ? null : Number(v); }
       else if (a.key === '::geom') geom = ev(a.expr);
-      else tags.set(a.key, ev(bindKey(a.expr, a.key)));
+      else if (!overMissingSet(a.expr, resolve)) tags.set(a.key, ev(bindKey(a.expr, a.key)));
     }
     if (id === null) id = ++ctx.derivedIds;            // dispense_derived_id(): one global 1, 2, 3, ...
     this.derived.push({ type: st.type, id, tags, geom });
@@ -5537,7 +5868,9 @@ class MakeMethods {
   tagsOrNull(r) {
     if (isDerived(r) || isVnode(r)) { const o = Object.fromEntries(this.tags(r)); return Object.keys(o).length ? o : null; }
     const b = this.base(r);
-    return this.tileOf(b).tagObject(this.indexOf(b));
+    const o = this.tileOf(b).tagObject(this.indexOf(b));
+    // sorted by key (code points) as Overpass stores them; the bundle keeps the GOL's own order
+    return o && Object.fromEntries(Object.entries(o).sort((x, y) => cpCompare(x[0], y[0])));
   }
   /** [[type, id, role]]: a way's nodes (closing node included; id 0 without way-node IDs), or a relation's members.
    *  distinct: nodes also carry their coordinates, as count_distinct_members compares them. */
@@ -5962,7 +6295,8 @@ class Engine {
     this.ticks = 0;
     this.current = null;
     this.derived = [];
-    const ctx = { sets: new Map([['_', new Set()]]), bbox: settings.bbox ?? null, usedAreas: false, val: '', forvals: new Map(), derivedIds: 0,
+    // no set exists before a statement writes it, `_` neither (aggregators.cc: set functions over it give no tag)
+    const ctx = { sets: new Map(), bbox: settings.bbox ?? null, usedAreas: false, val: '', forvals: new Map(), derivedIds: 0,
       result: { version: 0.6, generator: 'osm-bypass browser', osm3s: null, elements: [] }, notes: new Set(notes),
       incomplete: new Map() };
     try {
@@ -5979,10 +6313,11 @@ class Engine {
     ctx.result.osm3s = this.osm3s(ctx);
     if (ctx.incomplete.size) {           // relations cut by the edge of the GOL (engine.py _run_info)
       const [rid, n] = ctx.incomplete.entries().next().value;
-      ctx.notes.add(`${ctx.incomplete.size} relation(s) have members outside this GOL; their member lists are incomplete ` +
+      ctx.notes.add(`${ctx.incomplete.size} relation(s) have members outside this library; their member lists are incomplete ` +
                     `(e.g. relation ${rid}: ${n} members missing).`);
     }
     if (ctx.notes.size) ctx.result.bypass = { notes: [...ctx.notes] };
+    if (ctx.remark) ctx.result.remark = ctx.remark;   // a runtime error Overpass reports and goes on after
     Object.defineProperty(ctx.result, 'settings', { value: settings, enumerable: false, configurable: true });   // for render.js
     return ctx.result;
   }
@@ -6014,6 +6349,7 @@ class Engine {
       return [hit.views, ctx.forvals.get(name) ?? (name === '_' ? ctx.val : '')];
     };
     r.memo = ctx.setcalls;
+    r.exists = (name) => ctx.sets.has(name);
     return r;
   }
 
@@ -6135,13 +6471,10 @@ const COORD_KEYS = new Set(['lat', 'lon', 'minlat', 'minlon', 'maxlat', 'maxlon'
 /** Coordinates as Overpass prints them in XML and CSV: fixed 7 decimals. */
 const c7 = (v) => Number(v).toFixed(7);
 
-/** Python's xml.sax.saxutils.quoteattr. */
-function quoteattr(s) {
-  s = s.replace(/&/g, '&amp;').replace(/>/g, '&gt;').replace(/</g, '&lt;')
-    .replace(/\n/g, '&#10;').replace(/\r/g, '&#13;').replace(/\t/g, '&#9;');
-  if (s.includes('"')) return s.includes("'") ? `"${s.replace(/"/g, '&quot;')}"` : `'${s}'`;
-  return `"${s}"`;
-}
+/** An attribute as Overpass writes it (escape_xml.cc, render.py _a): always in double quotes, & " < > as entities,
+ *  \n \t \r as &#x..;, any other character below 32 as ?; ' stays as it is. */
+const XML_ATTR = { '&': '&amp;', '"': '&quot;', '<': '&lt;', '>': '&gt;', '\t': '&#x09;', '\n': '&#x0a;', '\r': '&#x0d;' };
+const quoteattr = (s) => `"${s.replace(/[&"<>\x00-\x1f]/g, c => XML_ATTR[c] ?? '?')}"`;
 
 /** Python's xml.sax.saxutils.escape. */
 const escapeXml = (s) => s.replace(/&/g, '&amp;').replace(/>/g, '&gt;').replace(/</g, '&lt;');
@@ -6366,30 +6699,48 @@ function expand(query, { bbox = null, center = null, now = new Date(), geocoder 
     wsen: () => { const b = need('wsen', bbox); return [coord(b[1], 180), coord(b[0], 90), coord(b[3], 180), coord(b[2], 90)].join(','); },
     center: () => { const c = need('center', center); return `${coord(c[0], 90)},${coord(c[1], 180)}`; },
   };
-  const constants = {};
-  let m;
-  while ((m = CONSTANT.exec(query))) {
-    constants[m[1]] = m[2];
-    query = query.slice(0, m.index) + query.slice(m.index + m[0].length);
-  }
-  while ((m = STATEMENT.exec(query))) {
+  const constants = new Map();                     // a Map: `{{constructor}}` is no constant
+  query = replaceEach(CONSTANT, query, (m) => { constants.set(m[1], m[2]); return ''; });
+  query = replaceEach(STATEMENT, query, (m) => {
     const name = m[1], instr = m[3] ?? '';
     let rep;
-    if (name in constants) rep = constants[name];
+    if (constants.has(name)) rep = constants.get(name);
     else if (name === 'date') rep = relativeTime(instr, now);
     else if (GEOCODE.includes(name)) {
       if (!geocoder) throw new Unsupported(`{{${name}:${instr}}} needs a geocoder`);
       const kind = { nominatimId: 'geocodeId', nominatimArea: 'geocodeArea', nominatimBbox: 'geocodeBbox', nominatimCoords: 'geocodeCoords' }[name] ?? name;
       rep = geocoder(kind, instr) + (name === 'nominatimId' || name === 'nominatimArea' ? ';' : '');
     }
-    else if (name in shortcuts) rep = shortcuts[name]();
+    else if (Object.hasOwn(shortcuts, name)) rep = shortcuts[name]();
     else rep = '';                                   // e.g. {{style:…}}, {{data:…}}: Turbo-only
-    query = query.slice(0, m.index) + rep + '\n'.repeat(lineCount(instr) - 1) + query.slice(m.index + m[0].length);
+    return rep + '\n'.repeat(lineCount(instr) - 1);
+  });
+  return replaceEach(MUSTACHE, query, (m) => '\n'.repeat(lineCount(m[0]) - 1));
+}
+
+const MAX_RESCANS = 1000;          // replacements that make Turbo's whole-text search start again (replaceEach)
+
+/** Turbo's loop (shortcuts.ts): replace the first match, then search the whole text again, until none is left;
+ *  in one pass (turbo.py _replace_each). A replacement can only start a new match where the text changed: inside
+ *  it if it holds `{{`, or from an earlier `{{` not yet closed by `}}`. Only then is the rest searched again (at
+ *  most MAX_RESCANS times); the search stops at the last `}}`, as no match ends after it. */
+function replaceEach(pattern, query, replace) {
+  const re = new RegExp(pattern.source, 'g'), out = [];
+  let rescans = 0, pos = 0, head = query.slice(0, query.lastIndexOf('}}') + 2);
+  for (;;) {
+    re.lastIndex = pos;
+    const m = pos <= head.length ? re.exec(head) : null;
+    if (!m) { out.push(query.slice(pos)); return out.join(''); }
+    const rep = replace(m), end = m.index + m[0].length;
+    let back = m.index >= 2 ? query.lastIndexOf('{{', m.index - 2) : -1;
+    if (back < pos || query.slice(back, m.index).includes('}}')) back = -1;
+    if (back < 0 && !rep.includes('{{')) { out.push(query.slice(pos, m.index), rep); pos = end; continue; }
+    if (++rescans > MAX_RESCANS) throw new SyntaxError(`Turbo shortcuts: more than ${MAX_RESCANS} replacements start a new one.`);
+    const start = back >= 0 ? back : m.index;
+    out.push(query.slice(pos, start));
+    query = query.slice(start, m.index) + rep + query.slice(end);
+    pos = 0; head = query.slice(0, query.lastIndexOf('}}') + 2);
   }
-  while ((m = MUSTACHE.exec(query))) {
-    query = query.slice(0, m.index) + '\n'.repeat(lineCount(m[0]) - 1) + query.slice(m.index + m[0].length);
-  }
-  return query;
 }
 
 return { relativeTime, expand };

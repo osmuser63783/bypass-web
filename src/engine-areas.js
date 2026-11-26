@@ -29,8 +29,8 @@ export class AreaMethods {
     this.requireComplete(r, 'Area');
     if (this.tag(r, 'geodesk:missing_members') !== undefined) {
       const name = this.tag(r, 'name');
-      ctx.notes.add(`relation ${this.idOf(r)}${name ? ` (${name})` : ''} matches but is cut by the edge of this GOL's ` +
-        "extract, so it has no area here; use a GOL that contains all of it.");
+      ctx.notes.add(`relation ${this.idOf(r)}${name ? ` (${name})` : ''} matches but is cut by the edge of this library's ` +
+        "extract, so it has no area here; use a library that contains all of it.");
     }
     return false;
   }
@@ -230,9 +230,9 @@ export class AreaMethods {
     }
     if (cut.size) {
       const names = [...cut].sort((a, b) => a[0] - b[0]).map(([id, n]) => `relation ${id}` + (n ? ` (${n})` : ''));
-      ctx.notes.add(`is_in leaves out ${cut.size} area(s) cut by the edge of this GOL's extract, as Overpass would on ` +
+      ctx.notes.add(`is_in leaves out ${cut.size} area(s) cut by the edge of this library's extract, as Overpass would on ` +
         `the same extract: ${names.slice(0, 5).join(', ')}; ` +
-        (cut.size === 1 ? 'a GOL that holds it whole lists it.' : 'a GOL that holds them whole lists them.'));
+        (cut.size === 1 ? 'a library that holds it whole lists it.' : 'a library that holds them whole lists them.'));
     }
     return out;
   }

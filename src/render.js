@@ -12,13 +12,10 @@ const COORD_KEYS = new Set(['lat', 'lon', 'minlat', 'minlon', 'maxlat', 'maxlon'
 /** Coordinates as Overpass prints them in XML and CSV: fixed 7 decimals. */
 const c7 = (v) => Number(v).toFixed(7);
 
-/** Python's xml.sax.saxutils.quoteattr. */
-function quoteattr(s) {
-  s = s.replace(/&/g, '&amp;').replace(/>/g, '&gt;').replace(/</g, '&lt;')
-    .replace(/\n/g, '&#10;').replace(/\r/g, '&#13;').replace(/\t/g, '&#9;');
-  if (s.includes('"')) return s.includes("'") ? `"${s.replace(/"/g, '&quot;')}"` : `'${s}'`;
-  return `"${s}"`;
-}
+/** An attribute as Overpass writes it (escape_xml.cc, render.py _a): always in double quotes, & " < > as entities,
+ *  \n \t \r as &#x..;, any other character below 32 as ?; ' stays as it is. */
+const XML_ATTR = { '&': '&amp;', '"': '&quot;', '<': '&lt;', '>': '&gt;', '\t': '&#x09;', '\n': '&#x0a;', '\r': '&#x0d;' };
+const quoteattr = (s) => `"${s.replace(/[&"<>\x00-\x1f]/g, c => XML_ATTR[c] ?? '?')}"`;
 
 /** Python's xml.sax.saxutils.escape. */
 const escapeXml = (s) => s.replace(/&/g, '&amp;').replace(/>/g, '&gt;').replace(/</g, '&lt;');

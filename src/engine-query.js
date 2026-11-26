@@ -5,12 +5,70 @@
 import { ANY_NEAR_MAX_CELLS, AREA, POSITIVE_TAG_KINDS, SLOT, STANDALONE, TYPE_INDEX_OF, acceptsUntagged, cartesian, compileTags, cross, decoded, gcd, isArea, isDerived, isVnode, keyedFeatures, lineDistance, partMeetsBox, partPoints, px, py, segmentsIntersect } from './engine-base.js';
 import { F_DUPLICATE, F_NODE_IDS } from './tes.js';
 import { OUTSIDE, PolygonArea } from './areas.js';
-import { RuntimeQLError, Unsupported } from './errors.js';
+import { Unsupported } from './errors.js';
 import { evaluate, truthy } from './expr.js';
 import { featureMeetsBox, featuresInBoxEstimate, forEachInBox } from './spatial.js';
 import { latFromY, lonFromX, xFromLon, yFromLat } from './bundle.js';
 import { WORLD_WIDTH, bboxParts, lonSpans, unwrapped } from './antimeridian.js';
 import { typeBegin, typeEnd } from './store.js';
+
+// A (poly:) edge is split until the middle of each piece, drawn straight in degrees, is this close to its Mercator
+// chord: one unit of the integer Mercator grid (about 5 mm at 56°N), which rounds every point by up to half a
+// unit. It is halved at most POLY_EDGE_MAX_SPLITS times (straightInDegrees; spatial.py _straight_in_degrees).
+const POLY_EDGE_TOLERANCE = 1;
+const POLY_EDGE_MAX_SPLITS = 16;
+const mercator = ([la, lo]) => [xFromLon(lo), yFromLat(la)];
+
+/** A (poly:) ring's Mercator points, its long edges split so that they follow Overpass's edges, which are straight
+ *  in degrees (type_area.h splits them at its index tiles, on the straight line). An edge straight in Mercator is
+ *  off: from 0.5°N to 55.91°N, 8 m at 55.76°N (spatial.py _straight_in_degrees). `tick` per point: long edges
+ *  make many (82 edges round the world, 490,934), so the timeout and Stop apply. */
+function straightInDegrees(coords, tick = () => {}) {
+  const pts = [...coords];
+  if (pts[0][0] !== pts.at(-1)[0] || pts[0][1] !== pts.at(-1)[1]) pts.push(pts[0]);
+  const out = [];
+  for (let k = 0; k + 1 < pts.length; k++) {
+    const a = pts[k], b = pts[k + 1];
+    // Mercator bends one way on each side of the equator: an edge across it is split there first
+    const pieces = a[0] * b[0] < 0 ? (e => [[a, e], [e, b]])([0, a[1] + (b[1] - a[1]) * a[0] / (a[0] - b[0])]) : [[a, b]];
+    for (const [p, q] of pieces) {
+      const mp = mercator(p);
+      out.push(mp);
+      splitEdge(p, q, mp, mercator(q), POLY_EDGE_MAX_SPLITS, out, tick);
+    }
+  }
+  out.push(out[0]);
+  return out;
+}
+
+/** Push the Mercator points that keep the edge a-b (degrees) within POLY_EDGE_TOLERANCE of the Mercator chords
+ *  between them, a and b excluded. On one side of the equator the edge bends one way in Mercator, so its middle is
+ *  where it's farthest from the chord. */
+function splitEdge(a, b, ma, mb, splits, out, tick) {
+  if (splits === 0) return;
+  const m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], mm = mercator(m);
+  if (offChord(mm, ma, mb) <= POLY_EDGE_TOLERANCE) return;
+  splitEdge(a, m, ma, mm, splits - 1, out, tick);
+  out.push(mm);
+  tick();
+  splitEdge(m, b, mm, mb, splits - 1, out, tick);
+}
+
+/** The distance from p to the line through a and b. */
+function offChord(p, a, b) {
+  const dx = b[0] - a[0], dy = b[1] - a[1], length = Math.hypot(dx, dy);
+  if (length === 0) return Math.hypot(p[0] - a[0], p[1] - a[1]);
+  return Math.abs(dx * (p[1] - a[1]) - dy * (p[0] - a[0])) / length;
+}
+
+/** `(w.x:2-4)`: the way's nodes at 1-based positions; negative positions count from the end (recursion.py
+ *  _pick_positions). No positions: all of them. */
+function pickPositions(nodes, positions) {
+  if (!positions) return nodes;
+  const n = nodes.length, picked = new Set();
+  for (let [a, b] of positions) { a = a > 0 ? a : n + a + 1; b = b > 0 ? b : n + b + 1; for (let k = Math.max(a, 1); k <= Math.min(b, n); k++) picked.add(k); }   // only positions the way has
+  return nodes.filter((_, k) => picked.has(k + 1));
+}
 
 export class QueryMethods {
 
@@ -40,8 +98,9 @@ export class QueryMethods {
     }
     const standalone = !q.inputs.length && q.filters.length === 1 && STANDALONE[q.filters[0].kind]?.(q.typeName === 'rel' ? 'relation' : q.typeName);
     if (ctx.bbox && !standalone) spatial.push(ctx.bbox);      // [bbox:] constrains every *query* statement
+    // only (if:): Overpass reports "Filters too weak" and reads every element anyway (query.cc)
     if (!(spatial.length || ids.length || q.inputs.length || rels.length || recursions.length || tags.some(t => POSITIVE_TAG_KINDS.includes(t.kind)))) {
-      throw new RuntimeQLError('runtime error: Filters too weak in query statement: specify in addition a bbox, a tag filter, or similar.');
+      ctx.remark ??= 'runtime error: Filters too weak in query statement: specify in addition a bbox, a tag filter, or similar.';
     }
     const tests = isAreaQuery ? [] : spatial.map(f => this.spatialTest(f, ctx));
     if (tests.some(t => t.empty)) return new Set();
@@ -165,10 +224,12 @@ export class QueryMethods {
       // edges across the 180° meridian go the short way (Overpass's rule): the ring is unwrapped past ±180°, and
       // tested together with its copy one world width over, which covers the other side
       const coords = unwrapped(flt.coords) ?? flt.coords;
-      const ring = coords.map(([la, lo]) => [xFromLon(lo), yFromLat(la)]);
+      const ring = straightInDegrees(coords, () => this.tick());
       if (ring[0][0] !== ring[ring.length - 1][0] || ring[0][1] !== ring[ring.length - 1][1]) ring.push(ring[0]);
       if (ring.length < 4) return { box: null, test: () => false, empty: true };
-      const xs = ring.map(p => p[0]), shift = Math.max(...xs) > xFromLon(180) ? -WORLD_WIDTH : Math.min(...xs) < xFromLon(-180) ? WORLD_WIDTH : 0;
+      let maxX = -Infinity, minX = Infinity;
+      for (const [x] of ring) { if (x > maxX) maxX = x; if (x < minX) minX = x; }
+      const shift = maxX > xFromLon(180) ? -WORLD_WIDTH : minX < xFromLon(-180) ? WORLD_WIDTH : 0;
       const polys = [new PolygonArea([ring])];
       if (shift) polys.push(new PolygonArea([ring.map(([x, y]) => [x + shift, y])]));
       const misses = (b, pb) => b.maxX < pb.minX || b.minX > pb.maxX || b.maxY < pb.minY || b.minY > pb.maxY;
@@ -327,13 +388,7 @@ export class QueryMethods {
     if (f.rel === 'w') {
       for (const r of src) {
         if (this.typeOf(r) !== 1) continue;
-        let nodes = this.wayNodes(r);
-        if (f.positions) {
-          const n = nodes.length, picked = new Set();
-          for (let [a, b] of f.positions) { a = a > 0 ? a : n + a + 1; b = b > 0 ? b : n + b + 1; for (let k = a; k <= b; k++) picked.add(k); }
-          nodes = nodes.filter((_, k) => picked.has(k + 1));
-        }
-        found.push(...nodes);
+        found.push(...pickPositions(this.wayNodes(r), f.positions));
       }
     } else if (f.rel === 'r') {
       for (const r of src) {
@@ -343,12 +398,31 @@ export class QueryMethods {
         if (info.missing) ctx.notes.add('Some relation members are in tiles that are not loaded.');
       }
     } else if (f.rel === 'bn') {
-      found.push(...this.parentsUnion(src.filter(r => this.typeOf(r) === 0)));
+      const nodes = src.filter(r => this.typeOf(r) === 0), ids = new Set(nodes);
+      let parents = [...this.parentsUnion(nodes)];
+      if (f.positions) {                     // way(bn:2): ways with one of these nodes at that position
+        parents = parents.filter(p => this.typeOf(p) !== 1 || pickPositions(this.wayNodes(p), f.positions).some(n => ids.has(n)));
+      }
+      if (f.role !== null) {                 // rel(bn:"via"): relations with one of these nodes in that role
+        parents = parents.filter(p => this.typeOf(p) !== 2 || this.hasMember(p, 0, ids, f.role));
+      }
+      for (const p of parents) found.push(p);
     } else {
       const want = f.rel === 'bw' ? 1 : 2;
-      for (const r of src) if (this.typeOf(r) === want) found.push(...this.parentRelations(r));
+      const members = src.filter(r => this.typeOf(r) === want);
+      const parents = members.flatMap(r => this.parentRelations(r));
+      const ids = new Set(members);
+      for (const p of parents) if (f.role === null || this.hasMember(p, want, ids, f.role)) found.push(p);
     }
     const allowed = types.map(t => TYPE_INDEX_OF[t] ?? -1);
     return new Set(found.filter(r => allowed.includes(this.typeOf(r))));
+  }
+  /** has_a_child_with_id_and_role (abstract_processing.h): a member of that type (0 node, 1 way, 2 relation),
+   *  one of `ids`, in that role. */
+  hasMember(rel, type, ids, role) {
+    return this.memberRefs(this.tileOf(rel), this.indexOf(rel)).some(m => {
+      const r = this.canon(m.ref);
+      return m.role === role && this.typeOf(r) === type && ids.has(r);
+    });
   }
 }

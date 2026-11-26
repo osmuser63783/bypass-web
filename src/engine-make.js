@@ -5,7 +5,7 @@
 import { DERIVED, decoded, isArea, isDerived, isVnode, partPoints } from './engine-base.js';
 import { F_NODE_IDS, TYPES } from './tes.js';
 import { cpCompare } from './text.js';
-import { bindKey, evaluate, truthy, tryInt64 } from './expr.js';
+import { bindKey, evaluate, overMissingSet, truthy, tryInt64 } from './expr.js';
 import { latFromY, lonFromX } from './bundle.js';
 import * as G from './geometry.js';
 
@@ -17,7 +17,7 @@ export class MakeMethods {
     const orderMatters = st.make === 'convert' || JSON.stringify(st.assigns).includes('"gcat"');
     const src = orderMatters ? this.storageOrder(items) : [...items];
     const out = new Set();
-    if (st.make === 'convert') for (const r of src) { const el = this.elem(r); this.derive(st, el, null, el.tags(), ctx, out); }
+    if (st.make === 'convert') for (const r of src) { this.tick(); const el = this.elem(r); this.derive(st, el, null, el.tags(), ctx, out); }
     else this.derive(st, null, src.map(r => this.elem(r)), {}, ctx, out);
     return out;
   }
@@ -34,7 +34,7 @@ export class MakeMethods {
       else if (a.expr === null || a.expr === undefined) continue;
       else if (a.key === '::id') { const v = tryInt64(ev(a.expr)); id = v === null ? null : Number(v); }
       else if (a.key === '::geom') geom = ev(a.expr);
-      else tags.set(a.key, ev(bindKey(a.expr, a.key)));
+      else if (!overMissingSet(a.expr, resolve)) tags.set(a.key, ev(bindKey(a.expr, a.key)));
     }
     if (id === null) id = ++ctx.derivedIds;            // dispense_derived_id(): one global 1, 2, 3, ...
     this.derived.push({ type: st.type, id, tags, geom });
@@ -155,7 +155,9 @@ export class MakeMethods {
   tagsOrNull(r) {
     if (isDerived(r) || isVnode(r)) { const o = Object.fromEntries(this.tags(r)); return Object.keys(o).length ? o : null; }
     const b = this.base(r);
-    return this.tileOf(b).tagObject(this.indexOf(b));
+    const o = this.tileOf(b).tagObject(this.indexOf(b));
+    // sorted by key (code points) as Overpass stores them; the bundle keeps the GOL's own order
+    return o && Object.fromEntries(Object.entries(o).sort((x, y) => cpCompare(x[0], y[0])));
   }
   /** [[type, id, role]]: a way's nodes (closing node included; id 0 without way-node IDs), or a relation's members.
    *  distinct: nodes also carry their coordinates, as count_distinct_members compares them. */

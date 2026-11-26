@@ -206,7 +206,8 @@ export class Engine {
     this.ticks = 0;
     this.current = null;
     this.derived = [];
-    const ctx = { sets: new Map([['_', new Set()]]), bbox: settings.bbox ?? null, usedAreas: false, val: '', forvals: new Map(), derivedIds: 0,
+    // no set exists before a statement writes it, `_` neither (aggregators.cc: set functions over it give no tag)
+    const ctx = { sets: new Map(), bbox: settings.bbox ?? null, usedAreas: false, val: '', forvals: new Map(), derivedIds: 0,
       result: { version: 0.6, generator: 'osm-bypass browser', osm3s: null, elements: [] }, notes: new Set(notes),
       incomplete: new Map() };
     try {
@@ -223,10 +224,11 @@ export class Engine {
     ctx.result.osm3s = this.osm3s(ctx);
     if (ctx.incomplete.size) {           // relations cut by the edge of the GOL (engine.py _run_info)
       const [rid, n] = ctx.incomplete.entries().next().value;
-      ctx.notes.add(`${ctx.incomplete.size} relation(s) have members outside this GOL; their member lists are incomplete ` +
+      ctx.notes.add(`${ctx.incomplete.size} relation(s) have members outside this library; their member lists are incomplete ` +
                     `(e.g. relation ${rid}: ${n} members missing).`);
     }
     if (ctx.notes.size) ctx.result.bypass = { notes: [...ctx.notes] };
+    if (ctx.remark) ctx.result.remark = ctx.remark;   // a runtime error Overpass reports and goes on after
     Object.defineProperty(ctx.result, 'settings', { value: settings, enumerable: false, configurable: true });   // for render.js
     return ctx.result;
   }
@@ -258,6 +260,7 @@ export class Engine {
       return [hit.views, ctx.forvals.get(name) ?? (name === '_' ? ctx.val : '')];
     };
     r.memo = ctx.setcalls;
+    r.exists = (name) => ctx.sets.has(name);
     return r;
   }
 

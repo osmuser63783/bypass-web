@@ -76,12 +76,13 @@ const py = (q, k) => q.xy[2 * (q.s + (k === q.n ? 0 : k)) + 1];
 const partPoints = (q) => { const out = []; for (let k = 0, c = partCount(q); k < c; k++) out.push([px(q, k), py(q, k)]); return out; };
 const ipoint = ([x, y]) => [ilat(latFromY(y)), ilon(lonFromX(x))];
 
-const POSITIVE_TAG_KINDS = ['key', 'nokey', 'eq', 're', 'nre', 'likelike'];      // [!k] and !~ count; != alone doesn't
+const POSITIVE_TAG_KINDS = ['key', 'nokey', 'eq', 'ne', 're', 'nre', 'likelike'];   // [k!=v] too reads every element, no remark
 const acceptsUntagged = (tags) => tags.every(t => t.kind === 'nokey' || t.kind === 'ne' || t.kind === 'nre');
 // query.py STANDALONE_CRITERIA: a statement with this single filter (no tags, no input) isn't a query
 // statement, so the global [bbox:] doesn't apply to it
 const STANDALONE = { ids: (t) => ['node', 'way', 'relation'].includes(t), bbox: (t) => t === 'node',
-  around: (t) => t === 'node', poly: (t) => t === 'node', pivot: (t) => t === 'node', rel: (t) => t !== 'nwr' };
+  around: (t) => t === 'node', poly: (t) => t === 'node', pivot: (t) => t === 'node', rel: (t) => t !== 'nwr',
+  waycount: (t) => t !== 'nwr' };
 const TYPE_INDEX_OF = { node: 0, way: 1, relation: 2 };
 
 // ---- out … geom(s,w,n,e) (output.py)
