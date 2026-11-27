@@ -24,16 +24,24 @@ export class BundleReplaced extends Error {
  * A source reads `len` bytes at `start` and returns a Uint8Array. A URL source remembers the first answer's
  * Last-Modified (the one validator a cross-origin page can read without the server exposing more) and throws
  * BundleReplaced when a later answer has another: the old offsets would point into a different file.
+ * `onBytes(n)`, if given, hears of the bytes as they arrive: a download's progress moves within a tile, not
+ * only when one is complete (with six tiles at a time, a small area's tiles all finish together at the end).
  */
 export function urlSource(url, { headers = {} } = {}) {
   let stamp = null;
   return {
     name: url,
-    async read(start, len) {
+    async read(start, len, onBytes) {
       const r = await fetch(url, { headers: { ...headers, Range: `bytes=${start}-${start + len - 1}` } });
       if (r.status !== 206 && r.status !== 200) throw new Error(`${url}: HTTP ${r.status}`);
       const lm = r.headers.get('Last-Modified');
       if (lm) { if (stamp === null) stamp = lm; else if (lm !== stamp) throw new BundleReplaced(url); }
+      if (onBytes && r.status === 206 && r.body) {
+        const b = await readAtMost(r.body.getReader(), len,
+                                   () => new Error(`${url}: more than the ${len} bytes asked for at ${start}`), onBytes);
+        if (b.length !== len) throw new Error(`${url}: short read (${b.length} of ${len} bytes at ${start})`);
+        return b;
+      }
       let b = new Uint8Array(await r.arrayBuffer());
       if (r.status === 200 && b.length > len) b = b.subarray(start, start + len); // range ignored
       if (b.length !== len) throw new Error(`${url}: short read (${b.length} of ${len} bytes at ${start})`);
@@ -102,14 +110,21 @@ export function crc32c(bytes) {
 /** Inflates raw deflate, but never past `limit` bytes: a bomb stops there instead of filling memory. */
 async function inflateRaw(bytes, limit) {
   const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+  return readAtMost(reader, limit, () => new Error(`chunk: inflates past its declared ${limit} bytes`));
+}
+
+/** A stream's bytes, read to its end: at most `limit` (more cancels the stream and throws `tooMuch()`); `onChunk(n)`,
+ *  if given, hears of each chunk as it arrives. */
+async function readAtMost(reader, limit, tooMuch, onChunk) {
   const parts = [];
   let n = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
     n += value.length;
-    if (n > limit) { reader.cancel().catch(() => {}); throw new Error(`chunk: inflates past its declared ${limit} bytes`); }
+    if (n > limit) { reader.cancel().catch(() => {}); throw tooMuch(); }
     parts.push(value);
+    onChunk?.(value.length);
   }
   if (parts.length === 1) return parts[0];
   const out = new Uint8Array(n);
@@ -252,11 +267,11 @@ export class Bundle {
   }
 
   /** The sealed (compressed) blob of one tile, as stored in the bundle. `rawReader` can replace the source. */
-  async readRaw(tip) {
+  async readRaw(tip, onBytes) {
     if (this.rawReader) return this.rawReader(tip);
     const e = this.entries.get(tip);
     if (!e) throw new Error(`tile ${tip} is not in the bundle`);
-    return this.source.read(e.offset, e.size);
+    return this.source.read(e.offset, e.size, onBytes);
   }
 
   /** The uncompressed TES data of one tile. */

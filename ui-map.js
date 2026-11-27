@@ -429,7 +429,7 @@ class ResultMap {
     this.state = { coverage: null, boxes: {}, fc: { type: "FeatureCollection", features: [] }, userLayers: null, userSources: null, terrain: null, styleUrl: null, others: EMPTY_FC };
     this.onError = onError;
     this.onStyleError = onStyleError;                // problems with the front matter's style, for the user to see
-    this.onAreaClick = onAreaClick;                  // (id, name): another saved area's outline was clicked
+    this.onAreaClick = onAreaClick;                  // (id, name, [w, s, e, n]): another saved area's outline was clicked
     this.onStyleSource = onStyleSource;              // (fromQuery): the front matter's style replaced the basemap, or not
     this.selectedIds = [];                           // feature ids of the selected result (for 3D buildings' colour)
     this.popupFn = null;
@@ -476,7 +476,7 @@ class ResultMap {
     };
     this.map.on("click", (ev) => {
       const area = this.areaAt(ev.point);
-      if (area && !hit(ev).length) { this.onAreaClick?.(area.id, area.name); return; }   // a saved area's outline or name
+      if (area && !hit(ev).length) { this.onAreaClick?.(area.id, area.name, area.box); return; }   // a saved area's outline or name
       if (!this.hover) show(ev);
     });
     this.map.on("mousemove", (ev) => {           // the cursor and hover label come from hoverPreview
@@ -633,30 +633,30 @@ class ResultMap {
   areaAt(point) {
     const near = (a, b) => Math.abs(a - b) <= AREA_HIT_PX;
     for (const f of this.state.others.features) {
-      const { id, name } = f.properties;
+      const { id, name, box } = f.properties;
       if (f.geometry.type === "Point") {                       // the name, drawn centred on this point
         const c = this.map.project(f.geometry.coordinates), halfW = name.length * LABEL_CHAR_PX / 2;
-        if (Math.abs(point.x - c.x) <= halfW && Math.abs(point.y - c.y) <= LABEL_HALF_HEIGHT_PX) return { id, name };
+        if (Math.abs(point.x - c.x) <= halfW && Math.abs(point.y - c.y) <= LABEL_HALF_HEIGHT_PX) return { id, name, box };
         continue;
       }
       const ring = f.geometry.coordinates[0];                  // a box: [w, s], [e, s], [e, n], [w, n]
       const sw = this.map.project(ring[0]), ne = this.map.project(ring[2]);
       const left = Math.min(sw.x, ne.x), right = Math.max(sw.x, ne.x), top = Math.min(sw.y, ne.y), bottom = Math.max(sw.y, ne.y);
       const inX = point.x >= left - AREA_HIT_PX && point.x <= right + AREA_HIT_PX, inY = point.y >= top - AREA_HIT_PX && point.y <= bottom + AREA_HIT_PX;
-      if ((inY && (near(point.x, left) || near(point.x, right))) || (inX && (near(point.y, top) || near(point.y, bottom)))) return { id, name };
+      if ((inY && (near(point.x, left) || near(point.x, right))) || (inX && (near(point.y, top) || near(point.y, bottom)))) return { id, name, box };
     }
     return null;
   }
-  /** Other saved areas ([{ id, name, boxes: [[w, s, e, n], …] }]): dashed outlines, a name at the middle of each. */
+  /** Other saved areas ([{ id, name, boxes: [[w, s, e, n], …] }]): dashed outlines, the name in the middle of each
+   *  box (a library of areas far apart has one box each, and a name between them would sit where it has no data). */
   setOtherAreas(areas) {
     const features = [];
     for (const a of areas || []) {
-      let w = 180, s = 90, e = -180, n = -90;
       for (const [bw, bs, be, bn] of a.boxes || []) {
-        features.push({ type: "Feature", properties: { id: a.id, name: a.name }, geometry: { type: "Polygon", coordinates: [[[bw, bs], [be, bs], [be, bn], [bw, bn], [bw, bs]]] } });
-        w = Math.min(w, bw); s = Math.min(s, bs); e = Math.max(e, be); n = Math.max(n, bn);
+        const props = { id: a.id, name: a.name, box: [bw, bs, be, bn] };
+        features.push({ type: "Feature", properties: props, geometry: { type: "Polygon", coordinates: [[[bw, bs], [be, bs], [be, bn], [bw, bn], [bw, bs]]] } });
+        features.push({ type: "Feature", properties: props, geometry: { type: "Point", coordinates: [(bw + be) / 2, (bs + bn) / 2] } });
       }
-      if (w <= e) features.push({ type: "Feature", properties: { id: a.id, name: a.name }, geometry: { type: "Point", coordinates: [(w + e) / 2, (s + n) / 2] } });
     }
     this.state.others = { type: "FeatureCollection", features };
     this.map.getSource(OWN + "others")?.setData(this.state.others);

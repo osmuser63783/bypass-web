@@ -5,6 +5,7 @@ import { button, call, DEFAULT_SOURCE, esc, fmtBytes, fmtDate, LS, setStatus, sh
 import { coverageBounds, info, refreshOtherAreas, rmap, showInfo } from "./map.js";
 import { lastView, noteView, run, runBtn } from "./run.js";
 import { takeRunOnOpen } from "./share.js";
+import { areasToMerge, nearView } from "./near.js";
 
 // ---- progress dialogue (shared by download, opening and import)
 const dl = { ov: document.getElementById("dl"), box: null };
@@ -75,33 +76,28 @@ async function storageLeft() {
   try { const s = await navigator.storage.estimate(); return s.quota - s.usage; } catch (e) { return null; }
 }
 const LARGE_AREA_BYTES = 100e6;           // above this, say that opening it takes a while and a lot of memory
-const NEAR_FRACTION = 0.5;                // a saved area within half a view's size of the view counts as "here"
 /** [s, w, n, e] clamped to the map's real extent (a zoomed-out MapLibre view reaches past ±180°). */
 function clampBox([s, w, n, e]) {
   return [Math.max(s, -85.05), Math.max(w, -180), Math.min(n, 85.05), Math.min(e, 180)];
-}
-/** Whether the open area's complete data lies within NEAR_FRACTION of the view box ([s, w, n, e]). */
-function nearOpenArea(bbox) {
-  const cb = info?.tiles ? coverageBounds() : null;
-  return !!cb && nearView([[cb[1], cb[0], cb[3], cb[2]]], bbox);
-}
-/** Whether any of a saved area's boxes ([w, s, e, n]) lies within NEAR_FRACTION of the view box ([s, w, n, e]). */
-function nearView(boxes, [s, w, n, e]) {
-  const dy = (n - s) * NEAR_FRACTION, dx = (e - w) * NEAR_FRACTION;
-  return (boxes || []).some(([bw, bs, be, bn]) => bw <= e + dx && be >= w - dx && bs <= n + dy && bn >= s - dy);
 }
 /**
  * Which saved area a view's tiles go into: the open one if it covers this place, else another saved area of
  * the same bundle that does, else a new one. One saved area per place keeps each small enough to open fast;
  * the dialogue can override it. Returns { kind: "open" | "other" | "new", id?, name? }.
  */
-async function pickTarget(bbox, url) {
+async function pickTarget(bbox, url, libs) {
   if (info && info.canLoad && nearView(info.boxes, bbox)) return { kind: "open" };
-  let libs = [];
-  try { libs = (await call("libraries")).libraries; } catch (e) { /* none */ }
   const other = libs.find(f => !f.broken && f.id !== info?.id && f.source?.url === url && nearView(f.boxes, bbox));
   if (other) return { kind: "other", id: other.id, name: other.name };
   return info && info.canLoad && !info.tiles ? { kind: "open" } : { kind: "new" };   // an empty open area is filled first
+}
+async function listLibraries() {
+  try { return (await call("libraries")).libraries; } catch (e) { return []; }
+}
+/** "A", "A and B", "A, B and C" */
+function names(list) {
+  const n = list.map(x => x.name);
+  return n.length < 2 ? n.join("") : n.slice(0, -1).join(", ") + " and " + n[n.length - 1];
 }
 let runAfterDownload = false;             // the dialogue came from Run: the query runs once the area is in
 /**
@@ -121,16 +117,20 @@ async function loadArea(bbox, forced = null, opts = {}) {
   const body = document.getElementById("dl-body");
   body.innerHTML = '<p class="muted">Reading the bundle\'s tile index (about 770 KB for the planet)…</p>';
   dlButtons({ label: "Download", disabled: true }, { label: "Cancel", fn: dlClose });
-  const target = forced ?? await pickTarget(bbox, url);
+  const libs = await listLibraries();
+  const target = forced ?? await pickTarget(bbox, url, libs);
   const targetName = target.kind === "open" ? info.name : target.kind === "other" ? target.name : "a new saved area";
+  // the other saved areas this view touches are merged into the target (not into a new area: that's asked for apart)
+  const merge = target.kind === "new" ? [] : areasToMerge(libs, target.kind === "open" ? info.id : target.id, url, bbox);
   document.getElementById("dl-sub").textContent = `${km(wkm)} × ${km(hkm)} km, into ${targetName}` +
     (target.kind === "new" ? " (named after the place)" : "") + `, from ${shownUrl(url)}`;
   let est;
-  try { est = await call("estimate", { bbox, url, target: target.kind === "open" ? undefined : target.kind === "new" ? "new" : target.id }); }
+  try { est = await call("estimate", { bbox, url, target: target.kind === "open" ? undefined : target.kind === "new" ? "new" : target.id, merge: merge.map(m => m.id) }); }
   catch (ex) { dlResult("Download this area", `<div class="dl-msg err">${esc(ex.message)}</div>`); return; }
   const left = await storageLeft();
   let h = `<dl class="dl-grid"><dt>Tiles to fetch</dt><dd>${est.tiles.toLocaleString()}</dd>` +
           `<dt>Download and storage</dt><dd>${fmtBytes(est.bytes)}</dd>` +
+          (est.copies ? `<dt>Tiles copied over</dt><dd>${est.copies.toLocaleString()} (${fmtBytes(est.copyBytes)})</dd>` : "") +
           (target.kind !== "new" ? `<dt>Saved area after</dt><dd>${fmtBytes(est.total)}</dd>` : "") +
           (left != null ? `<dt>Browser limit left after</dt><dd>${fmtBytes(Math.max(left - est.bytes, 0))} <span class="muted">(not your free disk space)</span></dd>` : "") +
           `<dt>Data</dt><dd>${fmtDate(est.timestamp)} (revision ${est.revision})</dd></dl>` +
@@ -138,8 +138,17 @@ async function loadArea(bbox, forced = null, opts = {}) {
   if (est.stale) h += `<div class="dl-msg">The bundle has newer data than ${esc(targetName)} (${fmtDate(est.libTimestamp).slice(0, 10)}, revision ${est.libRevision}). ` +
                       `Tiles of two revisions can't be mixed, so its ${est.areas} saved area${est.areas === 1 ? "" : "s"} come${est.areas === 1 ? "s" : ""} again together with this one. ` +
                       `The old data stays until the update is complete.</div>`;
-  else if (!est.tiles) h += '<div class="dl-msg ok">Everything in this view is saved already.</div>';
-  const tooBig = est.total > est.limit, noRoom = left != null && est.bytes > left;
+  else if (!est.tiles && !est.merge.length) h += '<div class="dl-msg ok">Everything in this view is saved already.</div>';
+  if (est.merge.length) {
+    const m = est.merge, old = m.filter(x => x.stale);
+    const one = m.length === 1;
+    h += `<div class="dl-msg">This view also touches ${esc(names(m))}: ${one ? "it's" : "they're"} merged into ${esc(targetName)} ` +
+         `and no longer listed on ${one ? "its" : "their"} own.` +
+         (old.length ? ` ${esc(names(old))} ${old.length === 1 ? "has" : "have"} older data, so ${old.length === 1 ? "its areas come" : "their areas come"} again from the bundle.` : "") + "</div>";
+  }
+  if (est.mergeSkipped) h += `<div class="dl-msg">Not merged with ${esc(names(merge.filter(x => est.mergeSkipped.ids.includes(x.id))))}: ` +
+                             `together that would be ${fmtBytes(est.mergeSkipped.total)}, more than the ${fmtBytes(est.limit)} a saved area may hold.</div>`;
+  const tooBig = est.total > est.limit, noRoom = left != null && est.bytes + est.copyBytes > left;   // copies are made before the merged areas go
   if (tooBig) h += `<div class="dl-msg err">That's ${fmtBytes(est.total)}, more than the ${fmtBytes(est.limit)} a saved area may hold: ` +
                    "decoded, it would need about five times that in this tab's memory. Zoom in, or load the places you need one at a time.</div>";
   else if (noRoom) h += '<div class="dl-msg err">Over the browser\'s storage limit for this site.</div>';
@@ -151,17 +160,20 @@ async function loadArea(bbox, forced = null, opts = {}) {
   if (target.kind !== "new" && (!tooBig || est.bytes <= est.limit)) alts.push(["Into a new saved area instead", { kind: "new" }]);
   body.innerHTML = (lead ? `<p>${esc(lead)}</p>` : "") + h;
   if (alts.length) { const row = document.createElement("div"); row.className = "row"; row.style.marginTop = "10px"; for (const [label, t] of alts) row.appendChild(button(label, () => loadArea(bbox, t, opts))); body.appendChild(row); }
-  if (!est.tiles && !est.stale && target.kind === "other") {   // another saved area has it all: just open that one
+  if (!est.tiles && !est.stale && !est.merge.length && target.kind === "other") {   // another saved area has it all: just open that one
     dlButtons({ label: `Open ${target.name}`, fn: async () => { await openLibrary(target.id, target.name); if (runAfterDownload && info?.id === target.id) run(); } },
               { label: "Cancel", fn: dlClose });
     return;
   }
-  const nothing = (!est.tiles && !est.stale) || tooBig || noRoom;
-  dlButtons({ label: est.stale ? "Update and download" : "Download", disabled: nothing, fn: () => startDownload(bbox, url, target) },
+  const nothing = (!est.tiles && !est.stale && !est.merge.length) || tooBig || noRoom;
+  const mergeIds = est.merge.map(x => x.id);
+  dlButtons({ label: est.stale ? "Update and download" : !est.tiles && mergeIds.length ? "Merge" : "Download", disabled: nothing, fn: () => startDownload(bbox, url, target, mergeIds, !!est.stale) },
             { label: nothing ? "Close" : "Cancel", fn: dlClose });
 }
 function warnLeaving(ev) { ev.preventDefault(); ev.returnValue = ""; }
-async function startDownload(bbox, url, target = { kind: "open" }) {
+/** Downloads the view's tiles. A plain download pauses (its tiles are kept, and downloading the area again fetches
+ *  only the rest); an `update` to a new release is cancelled (nothing is kept until all its tiles are in). */
+async function startDownload(bbox, url, target = { kind: "open" }, merge = [], update = false) {
   runBtn.disabled = true;
   try {
     if (target.kind === "new") showInfo(await call("create", { name: null, url }));      // opens the new, empty area
@@ -170,21 +182,24 @@ async function startDownload(bbox, url, target = { kind: "open" }) {
   if (info) LS.set("library", info.id);
   document.getElementById("dl-title").textContent = "Downloading tiles";
   document.getElementById("dl-body").innerHTML = "";
-  const onp = progressView("Tiles already downloaded are kept if you cancel; the area only counts as saved once all its tiles are in.");
-  dlButtons(null, { label: "Cancel download", fn: () => { worker.postMessage({ cmd: "cancel" }); dlButtons(null, { label: "Cancelling…", disabled: true }); } });
+  const onp = progressView(update ? "Cancel leaves the area as it was." : "Pause keeps what's downloaded so far.");
+  const [stop, stopping] = update ? ["Cancel update", "Cancelling…"] : ["Pause download", "Pausing…"];
+  dlButtons(null, { label: stop, fn: () => { worker.postMessage({ cmd: "cancel" }); dlButtons(null, { label: stopping, disabled: true }); } });
   let r;
   window.addEventListener("beforeunload", warnLeaving);          // closing the tab would cut the download short
-  try { r = await call("load", { bbox }, onp); }
+  try { r = await call("load", { bbox, merge }, onp); }
   catch (e) { runBtn.disabled = false; dlResult("Download failed", `<div class="dl-msg err">${esc(e.message)}</div>`); return; }
   finally { window.removeEventListener("beforeunload", warnLeaving); }
   runBtn.disabled = false;
   showInfo(r.info);
   if (info) LS.set("library", info.id);
-  if (r.cancelled) dlResult("Download cancelled", `<div class="dl-msg">${r.updated === undefined && r.added ? `${r.added} tiles were saved; ` : ""}the area isn't marked as saved.</div>`);
+  if (r.cancelled && update) dlResult("Update cancelled", '<div class="dl-msg">Nothing was changed.</div>');
+  else if (r.cancelled) dlResult("Download paused", '<div class="dl-msg">Download this area again to continue.</div>');
   else {
     dlResult(r.updated ? "Update complete" : "Download complete",
       `<div class="dl-msg ok">${r.updated ? `Downloaded all ${r.added} tiles again from the new data` : r.added ? `Added ${r.added} tile${r.added === 1 ? "" : "s"}` : "This area was saved already"} in ${r.seconds} s ` +
-      `(${info.tiles} tiles, ${info.features.toLocaleString()} features in ${esc(info.name)}).</div>`);
+      `(${info.tiles} tiles, ${info.features.toLocaleString()} features in ${esc(info.name)}).` +
+      (r.merged?.length ? ` ${esc(names(r.merged))} ${r.merged.length === 1 ? "is" : "are"} now part of it.` : "") + "</div>");
     setStatus("Download complete: run the query.", "ok");
     const again = runAfterDownload; runAfterDownload = false;
     if (takeRunOnOpen() || again) run();       // a link with R, or Run's own dialogue: the query runs once its area is in
@@ -305,4 +320,4 @@ document.getElementById("dt-file").onchange = async ev => {
   } catch (e) { dlResult("Import failed", `<div class="dl-msg err">${esc(e.message)}</div>`); }
 };
 
-export { dataState, dl, loadArea, nearOpenArea, openLibrary, setDataState };
+export { dataState, dl, loadArea, openLibrary, setDataState };

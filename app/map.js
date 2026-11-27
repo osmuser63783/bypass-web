@@ -6,6 +6,7 @@ import { cm, fillExamples } from "./editor.js";
 import { dl, openLibrary } from "./areas.js";
 import { addNote, running } from "./run.js";
 import { BASEMAPS, DEFAULT_BASEMAP, ResultMap } from "../ui-map.js";
+import { allCovered, cellOf, mostlyCovered } from "./near.js";
 
 // ---- map (ui-map.js: MapLibre with a vector basemap)
 function savedView() {
@@ -217,26 +218,25 @@ function offerOtherArea() {
 rmap.on("moveend", offerOtherArea);
 // complete-data cells on the finest tile grid (zoom info.coverage.z), as "col,row"
 let covCells = new Set();
+/** The cell [col, row] of a point on the coverage grid. */
+const coverageCell = (lat, lon) => cellOf(lat, lon, info.coverage.z);
+/** Whether the open area's outlined part covers the view enough for Run to just run (near.js, mostlyCovered). */
+function viewMostlyCovered(bbox) {
+  return !!info && mostlyCovered(covCells, info.coverage.z, bbox);
+}
 function inCoverage(lat, lon) {
   if (!info) return false;
-  const n = 2 ** info.coverage.z, la = Math.max(-85.05, Math.min(85.05, lat)) * Math.PI / 180;
-  const c = Math.floor((lon + 180) / 360 * n), r = Math.floor((1 - Math.asinh(Math.tan(la)) / Math.PI) / 2 * n);
+  const [c, r] = coverageCell(lat, lon);
   return covCells.has(c + "," + r);
 }
-/** [s, w, n, e] of the complete-data area, or null. */
+/** [s, w, n, e] of where the open area's finest data is (its saved tiles with no saved children), or null: the
+ *  complete-data area itself can reach across an ocean, which the map shouldn't fit to. */
 function coverageBounds() {
-  if (!info || !info.coverage.rings.length) return null;
-  let s = 90, w = 180, n = -90, e = -180;
-  for (const ring of info.coverage.rings) for (const [la, lo] of ring) { s = Math.min(s, la); n = Math.max(n, la); w = Math.min(w, lo); e = Math.max(e, lo); }
-  return s <= n ? [s, w, n, e] : null;
+  return info?.coverage.bounds ?? null;
 }
-/** Whether the whole view has complete data (sampled on a 7 × 7 grid). */
+/** Whether the whole view has complete data (near.js, allCovered). */
 function viewCovered(bbox) {
-  if (!info) return false;
-  const [s, w, n, e] = bbox;
-  for (let i = 0; i <= 6; i++) for (let j = 0; j <= 6; j++)
-    if (!inCoverage(s + (n - s) * i / 6, w + (e - w) * j / 6)) return false;
-  return true;
+  return !!info && allCovered(covCells, info.coverage.z, bbox);
 }
 /** Every [lat, lon] in GeoJSON coordinates, however deeply nested (the geometry of make/convert output). */
 function geoJSONPoints(c, pts) {
@@ -261,4 +261,4 @@ function outsideCoverage(e) {
 }
 
 export { coverageBounds, inCoverage, info, outsideCoverage, refreshOtherAreas, rmap, savedView, showInfo, showTab,
-  viewCovered };
+  viewCovered, viewMostlyCovered };

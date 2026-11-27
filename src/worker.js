@@ -3,7 +3,8 @@
 // tiles and the query engine. The page sends {id, cmd, args}; the worker answers {id, ok, result | error}
 // and may send {id, progress} in between. {cmd: 'cancel'} stops a running download.
 
-import { Bundle, BundleReplaced, urlSource, blobSource, bytesSource, unsealChunk, lonFromX, latFromY, tileBounds, xFromLon, yFromLat, columnFromXZ, rowFromYZ } from './bundle.js';
+import { Bundle, BundleReplaced, urlSource, blobSource, bytesSource, unsealChunk, tileBounds } from './bundle.js';
+import { coverage, isPlanet } from './coverage.js';
 import { TileStore } from './store.js';
 import { Geocoder } from './geocode.js';
 import { Engine, Unsupported } from './engine.js';
@@ -14,6 +15,7 @@ import * as lib from './library.js';
 import { tileIndex } from './spatial.js';
 
 const PARALLEL = 6;
+const PROGRESS_MS = 200;      // how often a download reports the bytes arriving
 let cur = null;                 // { meta, bundle, store, engine }
 
 /** An engine over a library's tiles, with the bundle's release time as Overpass's timestamp_osm_base; an
@@ -88,147 +90,8 @@ function info() {
   return {
     id: m.id, name: m.name, source: m.source, revision: m.revision, timestamp: m.timestamp, wayNodeIds: m.wayNodeIds,
     tiles: Object.keys(m.tiles).length, bytes: lib.librarySize(m), features: cur.store.featureCount,
-    boxes: m.boxes, coverage: coverage(b, m.tiles, m.boxes), canLoad: m.source.kind === 'url',
+    boxes: m.boxes, coverage: coverage(b, m.tiles, m.boxes, isPlanet(m.source)), canLoad: m.source.kind === 'url',
   };
-}
-
-/**
- * Where the saved tiles hold complete data: every tile of the bundle that covers a point there is saved.
- * A saved tile with no child tiles counts whole; one with children counts where it has none, and its saved
- * children are followed down. Such gaps under coarse parents (zoom < 8, up to 600 km wide) count only
- * where they overlap a loaded box, so empty ocean far away doesn't fill the map; for imports, which have
- * no boxes, they don't count. (Sparse land such as deserts has many of these gaps.)
- * Returns cells on the finest tile grid (`z`, "col,row" keys) and the outline of their union as rings.
- */
-function coverage(b, saved, boxes = []) {
-  const levels = [...new Set(b.tiles.map(t => t.zoom))].sort((x, y) => x - y);
-  const z = levels[levels.length - 1];
-  const key = (zz, c, r) => `${zz}/${c}/${r}`;
-  const byKey = new Map(b.tiles.map(t => [key(t.zoom, t.col, t.row), t]));
-  const isSaved = (t) => String(t.tip) in saved || !b.entries.get(t.tip)?.size;
-  const cells = new Set();
-  const fill = (c, r, zz) => {
-    const d = z - zz, n = 1 << d;
-    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) cells.add(`${(c << d) + i},${(r << d) + j}`);
-  };
-  // loaded boxes as cell ranges on the finest grid
-  const ranges = boxes.map(([w, s, e, n]) => [columnFromXZ(xFromLon(w), z), rowFromYZ(yFromLat(n), z),
-                                              columnFromXZ(xFromLon(e), z), rowFromYZ(yFromLat(s), z)]);
-  const fillClipped = (c, r, zz) => {
-    const d = z - zz, c0 = c << d, r0 = r << d, c1 = c0 + (1 << d) - 1, r1 = r0 + (1 << d) - 1;
-    for (const [bc0, br0, bc1, br1] of ranges) {
-      for (let i = Math.max(c0, bc0); i <= Math.min(c1, bc1); i++)
-        for (let j = Math.max(r0, br0); j <= Math.min(r1, br1); j++) cells.add(`${i},${j}`);
-    }
-  };
-  const visit = (t) => {
-    const cz = levels[levels.indexOf(t.zoom) + 1];
-    if (cz === undefined) { fill(t.col, t.row, t.zoom); return; }
-    const d = cz - t.zoom, n = 1 << d, kids = [];
-    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
-      const c = (t.col << d) + i, r = (t.row << d) + j;
-      kids.push({ k: byKey.get(key(cz, c, r)), c, r });
-    }
-    if (kids.every(x => !x.k)) { fill(t.col, t.row, t.zoom); return; }
-    for (const x of kids) {
-      if (x.k) { if (isSaved(x.k)) visit(x.k); }
-      else if (t.zoom >= 8) fill(x.c, x.r, cz);
-      else fillClipped(x.c, x.r, cz);
-    }
-  };
-  for (const t of b.tiles) if (t.zoom === levels[0] && isSaved(t)) visit(t);
-  return { z, cells: [...cells], rings: outline(cells, z), shade: shadeBoxes(cells, z) };
-}
-
-/**
- * Where two cells touch only at a corner, two edges leave that point. Taking the sharpest right turn (the
- * interior is on the right) keeps each ring on its own side, so rings touch there but never cross or loop
- * through each other: a ring that crosses itself makes MapLibre draw rays across the map.
- */
-function rightmostTurn(outs, x, y, dx, dy) {
-  let best = 0, bestScore = -Infinity;
-  outs.forEach(([ox, oy], i) => {
-    const cross = dx * (oy - y) - dy * (ox - x);        // rows grow southwards, so > 0 is a right turn
-    const score = cross > 0 ? 2 : cross === 0 ? 1 : 0;
-    if (score > bestScore) { best = i; bestScore = score; }
-  });
-  return best;
-}
-
-const SHADE_LAT = 85.0511;                       // Web Mercator's edge
-
-/**
- * The map outside a set of grid cells as [w, s, e, n] boxes in degrees: four around the cells' bounding box,
- * and inside it, per row, the runs of empty cells (merged down while the next row has the same run). Boxes
- * have no holes and nothing that can cross, so the shade can't fall apart into rays the way one world polygon
- * with the outline rings as holes does when cells touch only at corners.
- */
-function shadeBoxes(cells, z) {
-  if (!cells.size) return [[-180, -SHADE_LAT, 180, SHADE_LAT]];
-  const step = 2 ** (32 - z);
-  const lat = (row) => latFromY(2 ** 31 - row * step), lon = (col) => lonFromX(col * step - 2 ** 31);
-  let c0 = Infinity, c1 = -Infinity, r0 = Infinity, r1 = -Infinity;
-  for (const cell of cells) {
-    const [c, r] = cell.split(',').map(Number);
-    if (c < c0) c0 = c; if (c > c1) c1 = c; if (r < r0) r0 = r; if (r > r1) r1 = r;
-  }
-  const out = [[-180, lat(r0), 180, SHADE_LAT], [-180, -SHADE_LAT, 180, lat(r1 + 1)],
-               [-180, lat(r1 + 1), lon(c0), lat(r0)], [lon(c1 + 1), lat(r1 + 1), 180, lat(r0)]];
-  let open = new Map();                          // "a,b" (a run of empty columns) -> the row it started in
-  const close = (key, rowEnd) => { const [a, b] = key.split(',').map(Number); out.push([lon(a), lat(rowEnd), lon(b + 1), lat(open.get(key))]); };
-  for (let r = r0; r <= r1 + 1; r++) {
-    const runs = new Set();
-    if (r <= r1) for (let c = c0; c <= c1; c++) {
-      if (cells.has(`${c},${r}`)) continue;
-      const a = c; while (c + 1 <= c1 && !cells.has(`${c + 1},${r}`)) c++;
-      runs.add(`${a},${c}`);
-    }
-    for (const key of [...open.keys()]) if (!runs.has(key)) { close(key, r); open.delete(key); }
-    for (const key of runs) if (!open.has(key)) open.set(key, r);
-  }
-  return out;
-}
-
-/** Rings ([lat, lon] lists) around a set of grid cells "col,row" (row grows southwards). */
-function outline(cells, z) {
-  const has = (c, r) => cells.has(`${c},${r}`);
-  const next = new Map();                         // "x,y" -> [x2, y2][], interior on the right
-  const edge = (x1, y1, x2, y2) => {
-    const k = `${x1},${y1}`;
-    if (!next.has(k)) next.set(k, []);
-    next.get(k).push([x2, y2]);
-  };
-  for (const cell of cells) {
-    const [c, r] = cell.split(',').map(Number);
-    if (!has(c, r - 1)) edge(c, r, c + 1, r);
-    if (!has(c + 1, r)) edge(c + 1, r, c + 1, r + 1);
-    if (!has(c, r + 1)) edge(c + 1, r + 1, c, r + 1);
-    if (!has(c - 1, r)) edge(c, r + 1, c, r);
-  }
-  const step = 2 ** (32 - z);
-  const ll = (x, y) => [latFromY(2 ** 31 - y * step), lonFromX(x * step - 2 ** 31)];
-  const rings = [];
-  for (const [k, outs] of next) {
-    while (outs.length) {
-      let [x, y] = k.split(',').map(Number);
-      const pts = [[x, y]];
-      let [nx, ny] = outs.pop();
-      while (nx !== pts[0][0] || ny !== pts[0][1]) {
-        pts.push([nx, ny]);
-        const o = next.get(`${nx},${ny}`);
-        if (!o?.length) break;
-        const [px, py] = pts[pts.length - 2];
-        [nx, ny] = o.splice(rightmostTurn(o, nx, ny, nx - px, ny - py), 1)[0];
-      }
-      // drop the points in the middle of straight runs
-      const keep = pts.filter((p, i) => {
-        const a = pts[(i - 1 + pts.length) % pts.length], c = pts[(i + 1) % pts.length];
-        return !((a[0] === p[0] && p[0] === c[0]) || (a[1] === p[1] && p[1] === c[1]));
-      });
-      rings.push(keep.map(([px, py]) => ll(px, py)));
-    }
-  }
-  return rings;
 }
 
 async function openMeta(meta, progress) {
@@ -246,27 +109,43 @@ async function openMeta(meta, progress) {
   return info();
 }
 
-/** Downloads tiles into a library folder and decodes them into `store`, PARALLEL at a time. */
+/** Downloads tiles into a library folder and decodes them into `store`, PARALLEL at a time. A tile with `from`
+ *  (a saved area of the same bundle release) is copied from that area's folder instead. `progress` hears the counts
+ *  at once, then at most every PROGRESS_MS while bytes arrive, and after each tile: a tile's bytes count when it's
+ *  downloaded, `done` once it's saved. */
 async function download(src, tiles, meta, guid, store, record, progress) {
   let next = 0, done = 0, bytes = 0, failed = false;    // one failed tile stops the others
+  let arriving = 0, lastReport = 0;                      // bytes of tiles still downloading
   const total = tiles.length, totalBytes = tiles.reduce((a, t) => a + t.size, 0);
   const t0 = performance.now();
+  const report = (now = performance.now()) => {
+    lastReport = now;
+    progress({ phase: 'download', done, total, bytes: bytes + arriving, totalBytes, elapsed: (now - t0) / 1000 });
+  };
+  const arrived = (n) => {                               // a few times a second while bytes arrive
+    arriving += n;
+    const now = performance.now();
+    if (now - lastReport >= PROGRESS_MS) report(now);
+  };
   cancelled = false;
+  report();                                              // the counts at once, before any bytes arrive
   const worker = async () => {
     while (next < tiles.length && !cancelled && !failed) {
       const t = tiles[next++];
+      let got = 0;
       try {
-        const raw = await src.readRaw(t.tip);
+        const raw = t.from ? await lib.readTileBlob(t.from, t.tip) : await src.readRaw(t.tip, (n) => { got += n; arrived(n); });
+        arriving -= got; bytes += raw.length;            // downloaded; `done` counts it once it's saved
         if (cancelled || failed) return;
         await lib.saveTileBlob(meta, t.tip, raw, guid);
         store.addTile(store.bundle.byTip.get(t.tip), await unsealChunk(raw));
         record(t.tip, raw.length);
-        done++; bytes += raw.length;
+        done++;
       } catch (e) {
         failed = true;
         throw e instanceof BundleReplaced ? Object.assign(new Error(REPLACED), { kind: 'replaced' }) : e;
       }
-      progress({ phase: 'download', done, total, bytes, totalBytes, elapsed: (performance.now() - t0) / 1000 });
+      report();
     }
   };
   await Promise.all(Array.from({ length: Math.min(PARALLEL, tiles.length) }, worker));
@@ -280,6 +159,46 @@ function addBox(boxes, box) {
 }
 
 const wsen = ([s, w, n, e]) => [w, s, e, n];
+
+/**
+ * What loading a box ([w, s, e, n]) into a saved area (`meta`; null for a new one) takes, with the saved areas
+ * `others` merged into it. An area of another release than the bundle's (stale) comes again in full: tiles of two
+ * releases can't be mixed. A tile an area of this release holds is copied from it, not fetched. Returns { stale,
+ * boxes, want: [{ tip, size, from? }], tiles, bytes (to fetch), copies, copyBytes, total (the area after) }.
+ */
+function planLoad(src, meta, box, others = []) {
+  const guid = src.header.guid, stale = !!meta && meta.guid !== guid;
+  let boxes = meta?.boxes ?? [];
+  for (const o of others) for (const b of o.boxes) boxes = addBox(boxes, b);
+  boxes = addBox(boxes, box);
+  const have = meta && !stale ? meta.tiles : {}, want = new Map();
+  const add = (tip, size, from) => { if (size && !(tip in have) && !want.has(tip)) want.set(tip, { tip, size, from }); };
+  for (const o of others) if (o.guid === guid) for (const [tip, size] of Object.entries(o.tiles)) add(Number(tip), size, o);
+  for (const b of stale ? boxes : [box, ...others.flatMap(o => o.boxes)]) for (const t of src.tilesForBox(...b)) add(t.tip, t.size);
+  const list = [...want.values()], sum = (l) => l.reduce((a, t) => a + t.size, 0);
+  const fetched = list.filter(t => !t.from), copied = list.filter(t => t.from);
+  return { stale, boxes, want: list, tiles: fetched.length, bytes: sum(fetched), copies: copied.length, copyBytes: sum(copied),
+           total: (meta && !stale ? savedBytes(meta) : 0) + sum(list) };
+}
+
+/** The saved areas (IDs, from the page) to merge into `meta`: those that are still there and from the same bundle. */
+async function mergeable(ids, meta, url) {
+  const out = [];
+  for (const id of ids ?? []) {
+    if (id === meta?.id || out.some(o => o.id === id)) continue;
+    try {
+      const o = await lib.readMeta(id);
+      if (o.source?.kind === 'url' && o.source.url === url) out.push(o);
+    } catch { /* deleted meanwhile, or unreadable: left alone */ }
+  }
+  return out;
+}
+
+/** After a merge is complete: the merged areas go. Returns their IDs and names. */
+async function dropMerged(others) {
+  for (const o of others) await lib.deleteLibrary(o.id);
+  return others.map(o => ({ id: o.id, name: o.name }));
+}
 // What one saved area may hold (compressed tiles): decoded, it takes about 5 times that in this tab's memory,
 // and a zoomed-out view would otherwise ask for the whole planet (57 GB).
 const MAX_AREA_BYTES = 300e6;
@@ -407,31 +326,35 @@ const COMMANDS = {
     return { info: info(), tiles: tiles.length };
   },
 
-  /** What "Load this area" would fetch. bbox = [s, w, n, e]. */
-  /** What loading a box would fetch. `target`: a saved area's ID, "new" for a new one, or none for the open one. */
-  async estimate({ bbox, url, target }) {
+  /**
+   * What loading a box (bbox = [s, w, n, e]) would fetch. `target`: a saved area's ID, "new" for a new one, or none
+   * for the open one. `merge`: the IDs of other saved areas the box joins (app/near.js): they're merged into the
+   * target, unless together they'd pass MAX_AREA_BYTES where the target alone wouldn't (`mergeSkipped`).
+   */
+  async estimate({ bbox, url, target, merge = [] }) {
     const meta = target === 'new' ? null : target ? await lib.readMeta(target) : cur?.meta ?? null;
     url = url ?? meta?.source.url;
     const src = await remote(url, { check: true });     // a tab left open across the daily replacement
     const h = src.header;
     const box = wsen(bbox);
     const res = { source: url, revision: h.revision, timestamp: h.revisionTimestamp, wayNodeIds: h.wayNodeIds };
-    if (meta && meta.guid !== h.guid) {
-      // the bundle has changed since the library was made: everything has to come again
-      const want = new Map();
-      for (const b of [...meta.boxes, box]) for (const t of src.tilesForBox(...b)) if (t.size) want.set(t.tip, t.size);
-      const bytes = [...want.values()].reduce((a, n) => a + n, 0);
-      return { ...res, stale: true, libRevision: meta.revision, libTimestamp: meta.timestamp,
-               areas: meta.boxes.length, tiles: want.size, bytes, total: bytes, limit: MAX_AREA_BYTES };
+    let others = meta ? await mergeable(merge, meta, url) : [];
+    let p = planLoad(src, meta, box, others), mergeSkipped = null;
+    if (others.length && p.total > MAX_AREA_BYTES) {
+      const alone = planLoad(src, meta, box);
+      if (alone.total <= MAX_AREA_BYTES) { mergeSkipped = { ids: others.map(o => o.id), total: p.total }; p = alone; others = []; }
     }
-    const have = meta?.tiles ?? {};
-    const want = src.tilesForBox(...box).filter(t => t.size && !(t.tip in have));
-    const bytes = want.reduce((a, t) => a + t.size, 0);
-    return { ...res, stale: false, tiles: want.length, bytes, total: (meta ? savedBytes(meta) : 0) + bytes, limit: MAX_AREA_BYTES };
+    return { ...res, stale: p.stale, ...(p.stale ? { libRevision: meta.revision, libTimestamp: meta.timestamp, areas: meta.boxes.length } : {}),
+             tiles: p.tiles, bytes: p.bytes, copies: p.copies, copyBytes: p.copyBytes, total: p.total, limit: MAX_AREA_BYTES,
+             merge: others.map(o => ({ id: o.id, name: o.name, stale: o.guid !== h.guid })), mergeSkipped };
   },
 
-  /** Loads the tiles of a box from the library's bundle (creating the library first if `create` is given). */
-  async load({ bbox, create }, progress) {
+  /**
+   * Loads the tiles of a box from the library's bundle (creating the library first if `create` is given), and merges
+   * the saved areas `merge` (IDs) into it: their boxes and tiles join it, copied where they're of the bundle's
+   * release, and they're deleted once it's complete.
+   */
+  async load({ bbox, create, merge = [] }, progress) {
     if (!cur && create) await COMMANDS.create(create);
     if (!cur) throw new Error('No saved area is open.');
     if (cur.meta.source.kind !== 'url') throw new Error('This saved area was imported from a file: there is no bundle to download more from.');
@@ -439,44 +362,44 @@ const COMMANDS = {
     const box = wsen(bbox);
     const meta = cur.meta;
     const t0 = performance.now();
-    if (meta.guid === src.header.guid) {
-      const want = src.tilesForBox(...box).filter(t => t.size && !(t.tip in meta.tiles));
-      const total = savedBytes(meta) + want.reduce((a, t) => a + t.size, 0);
-      if (total > MAX_AREA_BYTES) throw tooLarge(total);
+    const others = await mergeable(merge, meta, meta.source.url);
+    const p = planLoad(src, meta, box, others);
+    if (p.total > MAX_AREA_BYTES) throw tooLarge(p.total);
+    const seconds = () => Math.round((performance.now() - t0) / 100) / 10;
+    if (!p.stale) {
+      // new tiles get later slots in the store, so the copies already loaded stay canonical (F_DUPLICATE, store.js)
       let n = 0;
-      const ok = await download(src, want, meta, meta.guid, cur.store, (tip, size) => {
+      const ok = await download(src, p.want, meta, meta.guid, cur.store, (tip, size) => {
         meta.tiles[tip] = size;
         if (++n % 10 === 0) lib.writeMeta(meta);
       }, progress);
-      if (ok) meta.boxes = addBox(meta.boxes, box);
+      if (ok) meta.boxes = p.boxes;
       cur.tagCounts = null;                          // new tiles: the Wizard's counts are counted again
       if (ok && meta.autoName) { meta.name = await uniqueName(placeName(box), meta.id); delete meta.autoName; }
       await lib.writeMeta(meta);
-      return { cancelled: !ok, added: n, seconds: Math.round((performance.now() - t0) / 100) / 10, info: info() };
+      const merged = ok ? await dropMerged(others) : [];
+      return { cancelled: !ok, added: n, merged, seconds: seconds(), info: info() };
     }
-    // Update: download every saved area again from the new bundle, into a new folder.
+    // Update: every saved area again from the new bundle, into a new folder (tiles a merged area of this release
+    // holds are copied from it).
     const guid = src.header.guid;
-    const boxes = addBox(meta.boxes, box);
-    const want = new Map();
-    for (const b of boxes) for (const t of src.tilesForBox(...b)) if (t.size) want.set(t.tip, t);
-    const total = [...want.values()].reduce((a, t) => a + t.size, 0);
-    if (total > MAX_AREA_BYTES) throw tooLarge(total);
     await lib.saveHead(meta, guid, src.headBytes);
     const store = new TileStore(src);
     const tiles = {};
     let ok;
-    try { ok = await download(src, [...want.values()], meta, guid, store, (tip, size) => { tiles[tip] = size; }, progress); }
+    try { ok = await download(src, p.want, meta, guid, store, (tip, size) => { tiles[tip] = size; }, progress); }
     catch (e) { await lib.removeFolder(meta.id, guid); throw e; }
     if (!ok) { await lib.removeFolder(meta.id, guid); return { cancelled: true, info: info() }; }
     const old = meta.guid;
-    Object.assign(meta, lib.bundleInfo(src), { tiles, boxes });
+    Object.assign(meta, lib.bundleInfo(src), { tiles, boxes: p.boxes });
     await lib.writeMeta(meta);
     await lib.removeFolder(meta.id, old);
     const bundle = await Bundle.open(bytesSource(src.headBytes, meta.id));
     bundle.rawReader = (tip) => lib.readTileBlob(meta, tip);
     store.bundle = bundle;
     cur = { meta, bundle, store, engine: openEngine(store, meta) };
-    return { updated: true, added: want.size, seconds: Math.round((performance.now() - t0) / 100) / 10, info: info() };
+    const merged = await dropMerged(others);
+    return { updated: true, added: p.want.length, merged, seconds: seconds(), info: info() };
   },
 
   /** Runs a query on the open library. bbox = [s, w, n, e] and center = [lat, lon] are the map view. */

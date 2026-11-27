@@ -39,7 +39,7 @@ Then:
   query.
 - **Share** makes a link with the query and the map view. (It doesn't share downloaded areas, so whoever opens it uns the query on their own saved area.)
 - **Saved areas** lists your areas: open, export as a file, import, delete. An area can grow: *Load this area*
-  on a neighbouring view adds to the open one.
+  on a neighbouring view adds to the open one, and a view that also touches other saved areas merges them into it.
 - **Updating:** when the bundle has newer data than a saved area, *Load this area* says so and downloads it
   again. The old data stays until the update is complete.
 
@@ -70,6 +70,7 @@ so edits show on reload.
 ```bash
 node test/examples.mjs <bundle.gob>   # the page's examples, on a bundle file
 node test/share-links.mjs             # share links keep the front matter and camera; R's check lists every host
+node test/merge-areas.mjs <bundle.gob> # a download between two saved areas merges them into one
 ```
 
 - **Hosting it:** `node tools-release.mjs` writes `site/`, the folder to upload to any static host. Its files

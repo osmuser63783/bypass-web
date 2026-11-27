@@ -3,8 +3,8 @@
 // An ES module, loaded through app/main.js; it imports what it uses from the other modules and ui-map.js.
 import { button, call, esc, LS, restartWorker, setStatus } from "./core.js";
 import { cm, queryLoads } from "./editor.js";
-import { coverageBounds, inCoverage, info, outsideCoverage, rmap, showTab, viewCovered } from "./map.js";
-import { loadArea, nearOpenArea, openLibrary } from "./areas.js";
+import { coverageBounds, inCoverage, info, outsideCoverage, rmap, showTab, viewCovered, viewMostlyCovered } from "./map.js";
+import { loadArea, openLibrary } from "./areas.js";
 import { draw, FM_IGNORED, last, setLast, showData, showTable } from "./results.js";
 import { splitFrontMatter } from "../ui-map.js";
 
@@ -81,11 +81,13 @@ rmap.on("resize", noteView);
 
 const BBOX_SHORTCUT = /\{\{\s*(bbox|wsen)\s*\}\}/, CENTER_SHORTCUT = /\{\{\s*center\s*\}\}/;
 const NO_DATA_HERE = "There's no saved data for this map view yet. Download it, and the query runs once it's in.";
-/** Whether Run opens Load this area first: no saved area open, or a query about the map view far from the open one. */
+/** Whether Run opens Load this area first: no saved area open, or a query about the map view that the open area's
+ *  outlined part covers too little of (less than half its area and less than 80 % of its width and of its height,
+ *  near.js's mostlyCovered: the served page's rule). */
 function needsArea(query, v) {
   if (!v.bbox) return false;                       // no view to offer (the map has never been shown)
   if (!info?.tiles) return true;
-  return (BBOX_SHORTCUT.test(query) || CENTER_SHORTCUT.test(query)) && !nearOpenArea(v.bbox);
+  return (BBOX_SHORTCUT.test(query) || CENTER_SHORTCUT.test(query)) && !viewMostlyCovered(v.bbox);
 }
 let runIsLive = false;                   // the run under way is a re-run on pan
 let runAfter = false;                    // Run was asked for while a re-run on pan was under way
