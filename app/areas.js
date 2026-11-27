@@ -51,7 +51,7 @@ function dlResult(title, html) {
 
 // ---- opening a saved area (decodes its tiles into memory)
 async function openLibrary(id, name) {
-  dlShow("Opening " + name, "Decoding the saved tiles in this tab");
+  dlShow("Opening " + name, "Decoding tiles…");
   dlButtons(null, null);
   const onp = progressView("");
   runBtn.disabled = true;
@@ -62,7 +62,7 @@ async function openLibrary(id, name) {
     runBtn.disabled = false;
     LS.set("library", id);
     dlClose();
-    setStatus(`Opened ${info.name}: ${info.features.toLocaleString()} features in ${info.tiles} tiles.`, "ok");
+    setStatus(`Opened ${info.name}. ${info.features.toLocaleString()} features, ${info.tiles} tiles.`, "ok");
   } catch (e) {
     LS.set("opening", "");
     runBtn.disabled = false;
@@ -112,52 +112,48 @@ async function loadArea(bbox, forced = null, opts = {}) {
   const hkm = (n - s) * 111.32, wkm = (e - w) * 111.32 * Math.cos((s + n) / 2 * Math.PI / 180);
   const km = v => v.toFixed(v < 10 ? 1 : 0);
   const url = info?.canLoad ? info.source.url : LS.get("source", DEFAULT_SOURCE);
-  dlShow("Download this area", "Reading the bundle's tile index…");
+  dlShow("Download this area", "Reading tile index (about 770 KB)…");
   rmap.setBox("download", [s, w, n, e]);
   const body = document.getElementById("dl-body");
-  body.innerHTML = '<p class="muted">Reading the bundle\'s tile index (about 770 KB for the planet)…</p>';
   dlButtons({ label: "Download", disabled: true }, { label: "Cancel", fn: dlClose });
   const libs = await listLibraries();
   const target = forced ?? await pickTarget(bbox, url, libs);
   const targetName = target.kind === "open" ? info.name : target.kind === "other" ? target.name : "a new saved area";
   // the other saved areas this view touches are merged into the target (not into a new area: that's asked for apart)
   const merge = target.kind === "new" ? [] : areasToMerge(libs, target.kind === "open" ? info.id : target.id, url, bbox);
-  document.getElementById("dl-sub").textContent = `${km(wkm)} × ${km(hkm)} km, into ${targetName}` +
-    (target.kind === "new" ? " (named after the place)" : "") + `, from ${shownUrl(url)}`;
+  let host = url;
+  try { host = new URL(url).host; } catch (e) { /* a typed URL that doesn't parse: shown as it is */ }
+  document.getElementById("dl-sub").textContent = `${km(wkm)} × ${km(hkm)} km into ${targetName}, from ${host}`;
   let est;
   try { est = await call("estimate", { bbox, url, target: target.kind === "open" ? undefined : target.kind === "new" ? "new" : target.id, merge: merge.map(m => m.id) }); }
   catch (ex) { dlResult("Download this area", `<div class="dl-msg err">${esc(ex.message)}</div>`); return; }
   const left = await storageLeft();
-  let h = `<dl class="dl-grid"><dt>Tiles to fetch</dt><dd>${est.tiles.toLocaleString()}</dd>` +
-          `<dt>Download and storage</dt><dd>${fmtBytes(est.bytes)}</dd>` +
-          (est.copies ? `<dt>Tiles copied over</dt><dd>${est.copies.toLocaleString()} (${fmtBytes(est.copyBytes)})</dd>` : "") +
-          (target.kind !== "new" ? `<dt>Saved area after</dt><dd>${fmtBytes(est.total)}</dd>` : "") +
-          (left != null ? `<dt>Browser limit left after</dt><dd>${fmtBytes(Math.max(left - est.bytes, 0))} <span class="muted">(not your free disk space)</span></dd>` : "") +
-          `<dt>Data</dt><dd>${fmtDate(est.timestamp)} (revision ${est.revision})</dd></dl>` +
-          '<p class="muted">Whole tiles are fetched, so the data reaches somewhat beyond the dashed box. Tiles are kept compressed and decoded into memory when the area opens.</p>';
-  if (est.stale) h += `<div class="dl-msg">The bundle has newer data than ${esc(targetName)} (${fmtDate(est.libTimestamp).slice(0, 10)}, revision ${est.libRevision}). ` +
-                      `Tiles of two revisions can't be mixed, so its ${est.areas} saved area${est.areas === 1 ? "" : "s"} come${est.areas === 1 ? "s" : ""} again together with this one. ` +
-                      `The old data stays until the update is complete.</div>`;
-  else if (!est.tiles && !est.merge.length) h += '<div class="dl-msg ok">Everything in this view is saved already.</div>';
+  let h = `<dl class="dl-grid"><dt>Tiles</dt><dd>${est.tiles.toLocaleString()}</dd>` +
+          `<dt>Download size</dt><dd>${fmtBytes(est.bytes)}</dd>` +
+          (est.copies ? `<dt>Tiles copied</dt><dd>${est.copies.toLocaleString()} (${fmtBytes(est.copyBytes)})</dd>` : "") +
+          (target.kind !== "new" ? `<dt>Area size after</dt><dd>${fmtBytes(est.total)}</dd>` : "") +
+          (left != null ? `<dt>Storage left after</dt><dd>${fmtBytes(Math.max(left - est.bytes, 0))}</dd>` : "") +
+          `<dt>Data from</dt><dd title="Revision ${esc(est.revision)}">${fmtDate(est.timestamp)}</dd></dl>` +
+          '<p class="muted">Data may reach a little beyond the dashed box.</p>';
+  if (est.stale) h += `<div class="dl-msg">Newer data from ${fmtDate(est.timestamp).slice(0, 10)}. All of ${esc(targetName)} is downloaded again.</div>`;
+  else if (!est.tiles && !est.merge.length) h += '<div class="dl-msg ok">Already saved.</div>';
   if (est.merge.length) {
     const m = est.merge, old = m.filter(x => x.stale);
-    const one = m.length === 1;
-    h += `<div class="dl-msg">This view also touches ${esc(names(m))}: ${one ? "it's" : "they're"} merged into ${esc(targetName)} ` +
-         `and no longer listed on ${one ? "its" : "their"} own.` +
-         (old.length ? ` ${esc(names(old))} ${old.length === 1 ? "has" : "have"} older data, so ${old.length === 1 ? "its areas come" : "their areas come"} again from the bundle.` : "") + "</div>";
+    h += `<div class="dl-msg">${esc(names(m))} will be merged into ${esc(targetName)}.` +
+         (old.length ? ` ${esc(names(old))} ${old.length === 1 ? "is" : "are"} downloaded again (older data).` : "") + "</div>";
   }
-  if (est.mergeSkipped) h += `<div class="dl-msg">Not merged with ${esc(names(merge.filter(x => est.mergeSkipped.ids.includes(x.id))))}: ` +
-                             `together that would be ${fmtBytes(est.mergeSkipped.total)}, more than the ${fmtBytes(est.limit)} a saved area may hold.</div>`;
+  const skipped = est.mergeSkipped ? merge.filter(x => est.mergeSkipped.ids.includes(x.id)) : [];
+  if (est.mergeSkipped) h += `<div class="dl-msg">${esc(names(skipped))} ${skipped.length === 1 ? "stays" : "stay"} separate. ` +
+                             `Together they'd be ${fmtBytes(est.mergeSkipped.total)}, over the ${fmtBytes(est.limit)} limit.</div>`;
   const tooBig = est.total > est.limit, noRoom = left != null && est.bytes + est.copyBytes > left;   // copies are made before the merged areas go
-  if (tooBig) h += `<div class="dl-msg err">That's ${fmtBytes(est.total)}, more than the ${fmtBytes(est.limit)} a saved area may hold: ` +
-                   "decoded, it would need about five times that in this tab's memory. Zoom in, or load the places you need one at a time.</div>";
-  else if (noRoom) h += '<div class="dl-msg err">Over the browser\'s storage limit for this site.</div>';
-  else if (est.total > LARGE_AREA_BYTES) h += `<div class="dl-msg">A large saved area: opening it takes a while and about ${fmtBytes(5 * est.total)} of this tab's memory.</div>`;
+  if (tooBig) h += `<div class="dl-msg err">${fmtBytes(est.total)} is over the ${fmtBytes(est.limit)} limit. Zoom in, or load one place at a time.</div>`;
+  else if (noRoom) h += '<div class="dl-msg err">Not enough browser storage. Delete areas in Saved areas to make room.</div>';
+  else if (est.total > LARGE_AREA_BYTES) h += `<div class="dl-msg">Large area. Opening it takes a while and about ${fmtBytes(5 * est.total)} of memory.</div>`;
   // the other choices, if the guess was wrong
   // Over the limit, adding to an area only makes it bigger: the one choice left is a new area, if the view alone fits
   const alts = [];
   if (!tooBig && target.kind !== "open" && info?.canLoad && info.source.url === url) alts.push([`Add to ${info.name} instead`, { kind: "open" }]);
-  if (target.kind !== "new" && (!tooBig || est.bytes <= est.limit)) alts.push(["Into a new saved area instead", { kind: "new" }]);
+  if (target.kind !== "new" && (!tooBig || est.bytes <= est.limit)) alts.push(["New saved area instead", { kind: "new" }]);
   body.innerHTML = (lead ? `<p>${esc(lead)}</p>` : "") + h;
   if (alts.length) { const row = document.createElement("div"); row.className = "row"; row.style.marginTop = "10px"; for (const [label, t] of alts) row.appendChild(button(label, () => loadArea(bbox, t, opts))); body.appendChild(row); }
   if (!est.tiles && !est.stale && !est.merge.length && target.kind === "other") {   // another saved area has it all: just open that one
@@ -194,13 +190,15 @@ async function startDownload(bbox, url, target = { kind: "open" }, merge = [], u
   showInfo(r.info);
   if (info) LS.set("library", info.id);
   if (r.cancelled && update) dlResult("Update cancelled", '<div class="dl-msg">Nothing was changed.</div>');
-  else if (r.cancelled) dlResult("Download paused", '<div class="dl-msg">Download this area again to continue.</div>');
+  else if (r.cancelled) dlResult("Download paused", '<div class="dl-msg">Use Load this area to continue.</div>');
   else {
-    dlResult(r.updated ? "Update complete" : "Download complete",
-      `<div class="dl-msg ok">${r.updated ? `Downloaded all ${r.added} tiles again from the new data` : r.added ? `Added ${r.added} tile${r.added === 1 ? "" : "s"}` : "This area was saved already"} in ${r.seconds} s ` +
-      `(${info.tiles} tiles, ${info.features.toLocaleString()} features in ${esc(info.name)}).` +
-      (r.merged?.length ? ` ${esc(names(r.merged))} ${r.merged.length === 1 ? "is" : "are"} now part of it.` : "") + "</div>");
-    setStatus("Download complete: run the query.", "ok");
+    const merged = r.merged?.length ? esc(names(r.merged)) : null;
+    const got = r.updated ? `Updated ${r.added} tile${r.added === 1 ? "" : "s"} in ${r.seconds} s.`
+      : r.added ? `Added ${r.added} tile${r.added === 1 ? "" : "s"} in ${r.seconds} s.` : null;
+    dlResult(r.updated ? "Update complete" : "Download complete", '<div class="dl-msg ok">' +
+      (got ? `${got} ${esc(info.name)} now has ${info.features.toLocaleString()} features.` + (merged ? ` ${merged} merged into it.` : "")
+           : merged ? `${merged} merged into ${esc(info.name)}.` : "Already saved.") + "</div>");
+    setStatus("Download complete. Press Run.", "ok");
     const again = runAfterDownload; runAfterDownload = false;
     if (takeRunOnOpen() || again) run();       // a link with R, or Run's own dialogue: the query runs once its area is in
   }
@@ -222,18 +220,18 @@ async function openData() {
   const mine = d.libraries.reduce((a, f) => a + (f.bytes || 0), 0);
   const st = d.storage;
   document.getElementById("dt-disk").innerHTML = st ?
-    `<div class="row" style="justify-content:space-between"><span>Browser limit for this site: <strong>${fmtBytes(st.quota)}</strong>, ${fmtBytes(st.usage)} used</span>` +
+    `<div class="row" style="justify-content:space-between"><span>Storage: ${fmtBytes(st.usage)} of <strong>${fmtBytes(st.quota)}</strong> used</span>` +
     `<span class="muted">saved areas use ${fmtBytes(mine)}</span></div>` +
     `<div class="bar" style="margin-top:6px"><div style="width:${Math.min(100, 100 * st.usage / st.quota).toFixed(1)}%"></div></div>` +
     `<div class="row" style="margin-top:8px"><span class="muted" style="flex:1">${persisted
-        ? "Storage is persistent: the browser won't clear it to make room."
-        : "The browser may clear this storage when the disk runs low, or with the site's data."} ` +
-    "The limit is what the browser allows this site, often a share of the disk's size; browsers don't tell pages how much disk space is actually free.</span>" +
-    (persisted ? "" : '<button id="dt-persist">Keep it</button>') + "</div>" : '<p class="muted">Storage estimate not available.</p>';
+        ? "The browser won't clear this storage."
+        : "The browser may clear this storage when disk space runs low."} ` +
+    "The browser sets this limit. It isn't your free disk space.</span>" +
+    (persisted ? "" : '<button id="dt-persist">Keep storage</button>') + "</div>" : '<p class="muted">Storage estimate not available.</p>';
   const pb = document.getElementById("dt-persist");
   if (pb) pb.onclick = async () => {
     let ok = false; try { ok = await navigator.storage.persist(); } catch (e) {}
-    setStatus(ok ? "Storage is now persistent." : "The browser declined to make storage persistent (it decides from how you use the site).", ok ? "ok" : "");
+    setStatus(ok ? "Storage is now persistent." : "The browser declined.", ok ? "ok" : "");
     openData();
   };
   const t = document.getElementById("dt-files");
@@ -242,7 +240,7 @@ async function openData() {
     let h = '<tr><th>Name</th><th class="src">Source</th><th class="narrow-hide">Data</th><th class="num">Tiles</th><th class="num">Size</th><th></th></tr>';
     for (const f of d.libraries) {
       const open = f.id === d.current;
-      if (f.broken) { h += `<tr><td>${esc(f.name)}</td><td colspan="4" class="${f.newer ? "muted" : "danger"}">${f.newer ? "saved by a newer version of this page: reload" : "unreadable"}</td><td><button class="danger" data-del="${esc(f.id)}">Delete…</button></td></tr>`; continue; }
+      if (f.broken) { h += `<tr><td>${esc(f.name)}</td><td colspan="4" class="${f.newer ? "muted" : "danger"}">${f.newer ? "saved by a newer version. Reload the page." : "unreadable"}</td><td><button class="danger" data-del="${esc(f.id)}">Delete…</button></td></tr>`; continue; }
       h += `<tr class="${open ? "active" : ""}"><td class="name">${esc(f.name)}${open ? '<span class="pill">open</span>' : ""}</td>` +
            `<td class="src" title="${esc(f.source.url ? shownUrl(f.source.url) : f.source.name)}">${esc(srcLabel(f.source))}</td>` +
            `<td class="narrow-hide">${fmtDate(f.timestamp).slice(0, 10)}</td><td class="num">${Object.keys(f.tiles).length}</td>` +
@@ -277,13 +275,13 @@ async function openData() {
   });
   t.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
     const f = byId(b.dataset.del);
-    if (!confirm(`Delete the saved area ${f.name}${f.bytes ? ` (${fmtBytes(f.bytes)}, ${Object.keys(f.tiles || {}).length} tiles)` : ""} from this browser?\n\nIt can't be undone (Export it first to keep a copy).`)) return;
+    if (!confirm(`Delete ${f.name}${f.bytes ? ` (${fmtBytes(f.bytes)})` : ""}?\n\nThis can't be undone. Export it first to keep a copy.`)) return;
     try { await call("delete", { id: f.id }); } catch (e) { alert(e.message); return; }
     if (f.id === d.current) { showInfo(null); rmap.clearResults(); }
     setStatus("Deleted " + f.name, "ok"); openData(); refreshOtherAreas();
   });
   document.getElementById("dt-note").textContent = d.current && info
-    ? `${info.name} is open: ${info.features.toLocaleString()} features from ${info.tiles} tiles are decoded in this tab's memory.` : "";
+    ? `${info.name} is open, ${info.features.toLocaleString()} features.` : "";
 }
 document.getElementById("dt-newbtn").onclick = () => {
   const f = document.getElementById("dt-form"); f.hidden = !f.hidden;
@@ -297,7 +295,7 @@ document.getElementById("dt-create").onclick = async () => {
     showInfo(await call("create", { name: name || null, url }));
     LS.set("library", info.id); LS.set("source", url);
     document.getElementById("dt-form").hidden = true; document.getElementById("dt-newname").value = "";
-    setStatus(`New saved area ${info.name}: pan to an area and click Load this area.`, "ok");
+    setStatus(`Created ${info.name}. Pan to an area and click Load this area.`, "ok");
     openData();
   } catch (e) { alert(e.message); }
   btn.disabled = false; btn.textContent = "Create";
@@ -310,7 +308,7 @@ document.getElementById("dt-file").onchange = async ev => {
   dataov.hidden = true;
   dlShow("Importing " + file.name, `${fmtBytes(file.size)} into a new saved area ${name}`);
   dlButtons(null, { label: "Cancel", fn: () => worker.postMessage({ cmd: "cancel" }) });
-  const onp = progressView("The file's tiles are copied into this browser's storage.");
+  const onp = progressView("Copying into browser storage…");
   try {
     const r = await call("import", { file, name }, onp);
     if (r.cancelled) { dlResult("Import cancelled", '<div class="dl-msg">Nothing was kept.</div>'); return; }

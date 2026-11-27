@@ -10,9 +10,7 @@
 if (location.protocol === "file:") {
   document.body.innerHTML = '<div style="max-width:620px;margin:48px auto;padding:0 16px;font:15px/1.5 system-ui,sans-serif">' +
     "<h1 style=\"font-size:20px\">Serve this page instead of opening the file</h1>" +
-    "<p>Opened from disk, the browser won't start the page's worker, and the OpenStreetMap tile server " +
-    "blocks the map (no Referer, which its tile usage policy requires). In a terminal, in the folder with this page " +
-    "(index.html), run (any Python 3, nothing to install):</p>" +
+    "<p>This page doesn't work as a file. In a terminal, in this folder, run:</p>" +
     "<pre style=\"background:#f1f3f5;padding:10px;border-radius:6px\">python3 serve.py</pre>" +
     "<p>and open <a href=\"http://localhost:8770/\">http://localhost:8770/</a>. On Windows the command may be <code>py serve.py</code>.</p></div>";
   throw new Error("opened from file://");
@@ -95,8 +93,7 @@ function startWorker() {
       for (const [id, p] of pending) worker.postMessage({ id, cmd: p.cmd, args: p.args });
       return;
     }
-    const msg = "The page's background worker didn't start" + (ev.message ? ` (${ev.message})` : "") +
-      ". Reload the page; if that doesn't help, this browser may be too old (it needs module workers and the origin-private file system).";
+    const msg = "Bypass couldn't start" + (ev.message ? ` (${ev.message})` : "") + ". Reload the page. If that fails, try a newer browser.";
     setStatus(msg, "err");
     for (const p of pending.values()) p.reject(Object.assign(new Error(msg), { kind: "worker" }));
     pending.clear();

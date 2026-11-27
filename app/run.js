@@ -28,8 +28,7 @@ function keepLinkView(text) {
   appliedOptions = queryLoads + " " + JSON.stringify(options);
   linkViewLoad = queryLoads;
   const set = options && typeof options === "object" ? VIEW_OPTIONS.filter(k => k in options) : [];
-  linkViewNote = set.length ? `The map shows the view the link was shared with, not the front matter's ${set.join(", ")} ` +
-    "(options): they apply when you change them." : null;
+  linkViewNote = set.length ? `Showing the link's map view. The query's ${set.join(", ")} apply once you edit them.` : null;
 }
 /** Applies the front matter's view options if they're new; returns a note saying so, or null. */
 function applyNewOptions(options) {
@@ -40,8 +39,7 @@ function applyNewOptions(options) {
   rmap.applyOptions(o);                  // also with none: levels a tilt the last front matter set
   const set = VIEW_OPTIONS.filter(k => k in o);
   if (!set.length) return null;
-  return `Map ${set.join(", ")} set by the query's front matter (options): on the first Run and when you change ` +
-    "them. After that, Run leaves the map where you put it.";
+  return `Map ${set.join(", ")} set by the query's options.`;
 }
 runBtn.onclick = () => showsStop() ? stopRun() : run();     // a quick re-run on pan shows Run: a click queues a Run
 /** While a query runs, Run becomes Stop (a re-run on pan: only once it takes longer than RUN_BUSY_DELAY_MS). */
@@ -50,7 +48,7 @@ function setRunning(on) {
   runBtn.textContent = on ? "Stop" : "Run";
   runBtn.classList.toggle("primary", !on);
   runBtn.classList.toggle("stop", on);
-  runBtn.title = on ? "Stop the query (the saved area is then reopened, which takes a few seconds)" : "Run (Ctrl/Cmd+Enter)";
+  runBtn.title = on ? "Stop the query. The area takes a few seconds to reopen." : "Run (Ctrl/Cmd+Enter)";
   runBtn.disabled = false;
 }
 const showsStop = () => runBtn.classList.contains("stop");
@@ -80,7 +78,7 @@ rmap.on("moveend", noteView);
 rmap.on("resize", noteView);
 
 const BBOX_SHORTCUT = /\{\{\s*(bbox|wsen)\s*\}\}/, CENTER_SHORTCUT = /\{\{\s*center\s*\}\}/;
-const NO_DATA_HERE = "There's no saved data for this map view yet. Download it, and the query runs once it's in.";
+const NO_DATA_HERE = "No saved data here yet. The query runs after the download.";
 /** Whether Run opens Load this area first: no saved area open, or a query about the map view that the open area's
  *  outlined part covers too little of (less than half its area and less than 80 % of its width and of its height,
  *  near.js's mostlyCovered: the served page's rule). */
@@ -135,15 +133,14 @@ async function run({ live = null } = {}) {
   const n = res.elements.length;
   const drawn = draw(res.elements, fm.config, { fit: !live && !keepView, rerun: !!live });
   const ignored = FM_IGNORED.filter(k => fm.config && k in fm.config);
-  if (ignored.length) notes.push(`Front matter ${ignored.join(", ")}: not used here (the query runs in this tab, on the saved area).`);
+  if (ignored.length) notes.push(`Front matter ${ignored.join(", ")} ignored.`);
   const nOut = res.elements.filter(e => outsideCoverage(e) === true).length;
-  if (nOut) notes.unshift(`${nOut} of ${n} results lie outside the outlined area, where the saved data is complete. ` +
-    "They're dimmed: they come from coarser tiles that reach further, and others nearby are missing. Load this area adds the rest.");
-  else if (outside) notes.unshift("Part of the map view is outside the outlined area, where the saved data is complete: results there may be missing. Load this area adds it.");
-  const st = setStatus(`${n.toLocaleString()} element${n === 1 ? "" : "s"}` + (nOut ? ` (${nOut.toLocaleString()} outside the complete area, dimmed)` : "") +
-            ` · ${res.ms} ms in the engine (${total} ms in all)` +
-            (drawn.skipped ? ` · ${drawn.skipped.toLocaleString()} not drawn (no coordinates, or over the map limit)` : "") +
-            (live ? " · re-run for the map view" : ""), nOut ? "" : "ok");
+  if (nOut) notes.unshift(`${nOut} of ${n} results are outside the outlined area and may be incomplete (dimmed). Load this area adds the rest.`);
+  else if (outside) notes.unshift("Part of the view is outside the outlined area. Results there may be missing. Load this area adds it.");
+  const st = setStatus(`${n.toLocaleString()} element${n === 1 ? "" : "s"}` + (nOut ? ` (${nOut.toLocaleString()} dimmed)` : "") +
+            ` · ${res.ms} ms (${total} ms total)` +
+            (drawn.skipped ? ` · ${drawn.skipped.toLocaleString()} not on the map` : "") +
+            (live ? " · re-run" : ""), nOut ? "" : "ok");
   if ((outside || nOut) && info && info.canLoad) addLoadButton(st, v.bbox);
   showData(res); showTable(res); showNotes(notes, res.expanded);
   if (!live) {
@@ -198,10 +195,10 @@ function liveRun() {
 }
 /** After Stop: the new worker has nothing open, so the saved area is opened again. */
 async function reopenAfterStop(seconds) {
-  const stopped = `Stopped the query after ${seconds.toFixed(1)} s.`;
+  const stopped = `Stopped after ${seconds.toFixed(1)} s.`;
   if (!info) { setStatus(stopped); return; }
   await openLibrary(info.id, info.name);
-  setStatus(stopped + " The saved area is open again.");
+  setStatus(stopped);
 }
 function addLoadButton(el, bbox) {
   const b = document.createElement("button"); b.textContent = "Load this area"; b.style.marginLeft = "6px";
@@ -225,12 +222,11 @@ function showError(e) {
   const note = box.firstChild;
   if (e.kind === "unsupported" && OUT_META.test(cm.getValue()))      // JOSM-style queries: the tags and geometry still work
     note.appendChild(button("Use out body instead", () => { const kept = appliedOptions?.replace(/^\d+/, ""); cm.setValue(cm.getValue().replace(new RegExp(OUT_META.source, "g"), "out$1body")); if (kept) appliedOptions = queryLoads + kept; run(); },
-                            "The same objects without version and user; Load in JOSM then fetches the current versions for editing"));
+                            "The same objects without version and user"));
   if (e.kind === "unsupported")
-    box.insertAdjacentHTML("beforeend", '<div class="note info">Bundles hold the current map only: no metadata ' +
-      '(<code>out meta</code>, <code>user</code>, <code>uid</code>, <code>newer</code>, <code>changed</code>) and no history ' +
-      '(<code>[date:]</code>, <code>[diff:]</code>, <code>[adiff:]</code>). Only the public Overpass servers answer those; ' +
-      'they are shared and overloaded, so please send them only the queries that need it.</div>');
+    box.insertAdjacentHTML("beforeend", '<div class="note info">Bypass has the current map only, without metadata ' +
+      '(<code>out meta</code>, <code>user</code>, <code>uid</code>, <code>newer</code>, <code>changed</code>) or history ' +
+      '(<code>[date:]</code>, <code>[diff:]</code>, <code>[adiff:]</code>).</div>');
   badge(1);
   showTab("notes");
 }
@@ -248,7 +244,7 @@ function showNotes(notes, expanded) {
   const box = document.getElementById("notes");
   let h = "";
   for (const t of notes || []) h += `<div class="note">${esc(t)}</div>`;
-  if (expanded) h += `<div class="note info">The query after Overpass Turbo shortcuts were expanded:<pre>${esc(expanded.replace(/^\s*\n/, ""))}</pre></div>`;
+  if (expanded) h += `<div class="note info">Expanded query:<pre>${esc(expanded.replace(/^\s*\n/, ""))}</pre></div>`;
   box.innerHTML = h || '<div class="empty">No notes.</div>';
   badge((notes || []).length);
 }

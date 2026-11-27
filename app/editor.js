@@ -113,7 +113,7 @@ function defaultQueryName(q) {
 }
 document.getElementById("savebtn").onclick = (ev) => {
   const q = cm.getValue();
-  if (!q.trim()) { setStatus("Nothing to save: the editor is empty.", "err"); return; }
+  if (!q.trim()) { setStatus("The editor is empty.", "err"); return; }
   const name = prompt("Name for this query:", defaultQueryName(q));
   if (name === null || !name.trim()) return;
   const list = savedQueries(), at = list.findIndex(x => x.name === name.trim());
@@ -122,12 +122,12 @@ document.getElementById("savebtn").onclick = (ev) => {
   if (at >= 0) list[at] = entry; else list.unshift(entry);
   storeSaved(list);
   flash(ev.currentTarget, "Saved");
-  setStatus(`Saved “${entry.name}”: it's at the top of Examples.`, "ok");
+  setStatus(`Saved “${entry.name}” to Examples.`, "ok");
 };
 const savedov = document.getElementById("savedov");
 function openSaved() {
   const list = savedQueries(), t = document.getElementById("sv-list");
-  t.innerHTML = list.length ? "" : '<tr><td class="muted">None yet: Save in the toolbar keeps the query in the editor.</td></tr>';
+  t.innerHTML = list.length ? "" : '<tr><td class="muted">None yet. Use Save to add one.</td></tr>';
   list.forEach((x, i) => {
     const tr = document.createElement("tr"), name = document.createElement("td"), when = document.createElement("td"), acts = document.createElement("td");
     name.textContent = x.name; when.className = "muted"; when.textContent = new Date(x.saved).toLocaleDateString();

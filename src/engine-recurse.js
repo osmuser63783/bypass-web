@@ -96,7 +96,7 @@ export class RecurseMethods {
           if (mt !== 2) { out.add(c); if (mt === 1) stack.push(c); }
           else if (deep && !seenRel.has(c)) { seenRel.add(c); out.add(c); stack.push(c); }
         }
-        if (info.missing) ctx.notes.add('Some relation members are in tiles that are not loaded.');
+        if (info.missing) ctx.notes.add('Some relation members are outside the saved area.');
       }
     }
     return out;

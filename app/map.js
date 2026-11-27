@@ -155,7 +155,7 @@ function showInfo(i) {
   if (!i) bits.push("<strong>No saved area yet</strong>", "pan the map to your area and click Load this area");
   else {
     bits.push(`<strong>${esc(i.name)}</strong>`);
-    if (!i.tiles) bits.push("empty: pan to an area and click Load this area");
+    if (!i.tiles) bits.push("empty · click Load this area");
     else {
       const day = fmtDay(i.timestamp);
       if (day) bits.push("data as of " + esc(day));

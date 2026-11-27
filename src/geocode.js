@@ -309,9 +309,9 @@ export class Geocoder {
   shortcut(kind, instr, notes) {
     const e = this.e;
     const f = this.best(instr, kind === 'geocodeArea');
-    if (f === null) throw new Unsupported(`{{${kind}:${instr}}}: no object named “${instr}” in the saved area (names are looked up in the saved data, not with Nominatim)`);
+    if (f === null) throw new Unsupported(`{{${kind}:${instr}}}: no object named “${instr}” in the saved area`);
     const typ = TYPE[e.typeOf(f)], id = e.idOf(f), name = e.tag(f, 'name');
-    notes.push(`{{${kind}:${instr}}} is ${typ} ${id}${name ? ` (${name})` : ''}, found in the saved data. Overpass Turbo asks Nominatim, which may pick a different object.`);
+    notes.push(`{{${kind}:${instr}}} is ${typ} ${id}${name ? ` (${name})` : ''}, found in the saved area.`);
     if (kind === 'geocodeId') return `${typ}(${id})`;
     if (kind === 'geocodeArea') return typ === 'way' ? `area(id:${WAY_AREA_OFFSET + id},${id})` : `area(id:${REL_AREA_OFFSET + id})`;
     const b = e.box(f);

@@ -115,7 +115,7 @@ async function metaIn(d) {
   }
   m.format ??= 1;
   if (m.format > FORMAT) {
-    throw Object.assign(new Error(`${m.name} was saved by a newer version of this page: reload the page to open it.`),
+    throw Object.assign(new Error(`${m.name} was saved by a newer version. Reload the page to open it.`),
       { newer: true, areaName: m.name });
   }
   return m;

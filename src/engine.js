@@ -224,8 +224,8 @@ export class Engine {
     ctx.result.osm3s = this.osm3s(ctx);
     if (ctx.incomplete.size) {           // relations cut by the edge of the GOL (engine.py _run_info)
       const [rid, n] = ctx.incomplete.entries().next().value;
-      ctx.notes.add(`${ctx.incomplete.size} relation(s) have members outside this library; their member lists are incomplete ` +
-                    `(e.g. relation ${rid}: ${n} members missing).`);
+      ctx.notes.add(`${ctx.incomplete.size} relation(s) reach beyond the saved area and miss members ` +
+                    `(e.g. relation ${rid}: ${n} missing).`);
     }
     if (ctx.notes.size) ctx.result.bypass = { notes: [...ctx.notes] };
     if (ctx.remark) ctx.result.remark = ctx.remark;   // a runtime error Overpass reports and goes on after

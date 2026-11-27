@@ -20,11 +20,11 @@ function displayText(res) {
   if (res.format === "json" && txt.length <= PRETTY_LIMIT) {
     try { txt = JSON.stringify(JSON.parse(txt), null, 1); } catch (e) { /* show it as it came */ }
   }
-  return txt.length > SHOWN_LIMIT ? txt.slice(0, SHOWN_LIMIT) + "\n… (cut short here; Download has all of it)" : txt;
+  return txt.length > SHOWN_LIMIT ? txt.slice(0, SHOWN_LIMIT) + "\n… Download for the full result." : txt;
 }
 function showData(res) {
   const box = document.getElementById("data");
-  const label = { json: "JSON", xml: "XML (Overpass's default without [out:json])", csv: "CSV" }[res.format] ?? res.format;
+  const label = { json: "JSON", xml: "XML", csv: "CSV" }[res.format] ?? res.format;
   box.innerHTML = `<div class="dbar"><span class="muted" style="flex:1">${fmtBytes(res.body.length)} of ${esc(label)}</span></div><pre>${esc(displayText(res))}</pre>`;
   const bar = box.firstChild;
   bar.appendChild(button("Download", () => downloadText(res.body, res.contentType, "bypass-result." + (RESULT_EXT[res.format] ?? "txt"))));
@@ -33,7 +33,7 @@ function showData(res) {
   }));
   bar.appendChild(button("GeoJSON", () => downloadText(JSON.stringify(cleanGeoJSON(res.elements)), "application/geo+json", "bypass-result.geojson"),
                          "The results as GeoJSON, with the tags as properties"));
-  bar.appendChild(button("Load in JOSM", () => josmLoad(osmIds(res.elements), res.elements), "Load these objects into JOSM to edit them (current versions from the OSM API)"));
+  bar.appendChild(button("Load into JOSM", () => josmLoad(osmIds(res.elements), res.elements), "Load the current versions into JOSM"));
 }
 function cleanGeoJSON(els) {
   const { fc } = toGeoJSON(els, { showUntagged: true });
@@ -166,10 +166,10 @@ function popupItem(e) {
   const similar = main ? `<button data-similar="${esc(JSON.stringify(main))}" title="Find ${esc(main[0])}=${esc(main[1])} in the map view">Similar</button>` : "";
   const acts = osm || appLinks || similar ? `<div class="acts">` +
     (osm ? `<a href="https://www.openstreetmap.org/edit?editor=id&${typ}=${esc(id)}" target="_blank" rel="noopener">Edit in iD</a>` : "") +
-    (osm && !TOUCH ? `<button data-josm="${OSM_TYPES[typ]}${Number(id)}" title="Loads the current version from the OSM API into JOSM (Remote control must be on)">Load in JOSM</button>` : "") +
+    (osm && !TOUCH ? `<button data-josm="${OSM_TYPES[typ]}${Number(id)}" title="Load into JOSM. Needs Remote Control.">Load into JOSM</button>` : "") +
     appLinks + similar + "</div>" : "";
   return `<strong>${title}</strong>${rows ? "<table>" + rows + "</table>" : ""}` +
-    (outsideCoverage(e) ? '<p class="muted">Outside the area with complete data.</p>' : "") + acts;
+    (outsideCoverage(e) ? '<p class="muted">Outside the outlined area.</p>' : "") + acts;
 }
 function popup(items) {
   const shown = items.slice(0, 3).map(i => popupItem(lastEls[i])).join("<hr>");
@@ -219,7 +219,7 @@ function josmLoadByTab({ load, zoom }, n) {
   const tab = window.open(JOSM + load, JOSM_TAB);
   if (!tab) { setStatus("Safari blocked the tab for JOSM. Allow pop-ups for this site and try again.", "err"); return; }
   if (zoom) setTimeout(() => { try { tab.location.href = JOSM + zoom; } catch (e) { /* tab closed: the objects are loaded anyway */ } }, JOSM_TAB_ZOOM_DELAY_MS);
-  setStatus(`Sent ${n} object${n === 1 ? "" : "s"} to JOSM. JOSM's answer is in the new tab: OK means they're loading from the OSM API. If Safari can't connect, start JOSM and turn on Remote control (Preferences → Remote Control).`, "ok");
+  setStatus(`Sent ${n} object${n === 1 ? "" : "s"} to JOSM. OK in the new tab means it worked. If not, start JOSM and turn on Remote Control.`, "ok");
 }
 /**
  * JOSM's remote control: load_object downloads the current versions from the OSM API, ready to edit; then
@@ -227,7 +227,7 @@ function josmLoadByTab({ load, zoom }, n) {
  */
 async function josmLoad(ids, els) {
   if (!ids.length) { setStatus("No OSM objects in this result to load.", "err"); return; }
-  if (ids.length > JOSM_LIMIT) { setStatus(`${ids.length.toLocaleString()} objects is a lot for JOSM's remote control; narrow the query to ${JOSM_LIMIT.toLocaleString()} or fewer.`, "err"); return; }
+  if (ids.length > JOSM_LIMIT) { setStatus(`Too many objects for JOSM (${ids.length.toLocaleString()}). The limit is ${JOSM_LIMIT.toLocaleString()}.`, "err"); return; }
   const paths = josmPaths(ids, els);
   if (JOSM_BY_TAB) { josmLoadByTab(paths, ids.length); return; }
   setStatus(`Sending ${ids.length} object${ids.length === 1 ? "" : "s"} to JOSM…`);
@@ -238,7 +238,7 @@ async function josmLoad(ids, els) {
   } catch (e) {
     // a TypeError is all a page gets both when JOSM isn't running and when the browser's local network access
     // permission was declined, so the message covers both
-    setStatus(e instanceof TypeError ? "JOSM isn't answering. Start it and turn on Remote control (Preferences → Remote Control). If it's already running, your browser may be blocking this page from reaching it: allow local network access for this site and try again."
+    setStatus(e instanceof TypeError ? "JOSM isn't answering. Start it and turn on Remote Control in Preferences. If it's running, allow local network access for this site."
                                      : "JOSM refused: " + e.message, "err");
   }
 }

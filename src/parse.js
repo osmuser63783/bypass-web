@@ -49,9 +49,9 @@ const RECURSION_RESULTS = { r: [['node', 'way', 'relation', 'nwr', 'nw', 'wr', '
 
 // ---- settings ([out:…][timeout:…][bbox:…];), from the raw text as ql.py _settings does -----------------
 
-const UNSUPPORTED_SETTINGS = { date: "historical queries need OSM's edit history, which the local copy doesn't keep",
-  diff: "diff queries need OSM's edit history, which the local copy doesn't keep",
-  adiff: "diff queries need OSM's edit history, which the local copy doesn't keep" };
+const UNSUPPORTED_SETTINGS = { date: "needs edit history, which Bypass doesn't have",
+  diff: "needs edit history, which Bypass doesn't have",
+  adiff: "needs edit history, which Bypass doesn't have" };
 
 /** Index of the ']' closing a setting, skipping brackets and quotes inside it (ql.py _setting_end). */
 function settingEnd(t, i) {
@@ -488,8 +488,7 @@ export function parse(src) {
       else if (t === 'asc' || t === 'qt') o.sort = t;
       else if (t === 'noids') o.ids = false;
       else if (t === 'meta' || t === 'attribution') {
-        throw new Unsupported(`out ${t}: version, timestamp, changeset and user are not in a bundle. ` +
-          'For editing, load the objects you found from the OSM API (e.g. JOSM load_object)');
+        throw new Unsupported(`out ${t}: version, timestamp, changeset and user are not in a bundle.`);
       } else if (t === 'count') o.count = true;
       else if (/^\d+$/.test(t)) o.limit = Number(t);
       else throw new SyntaxError(`parse error: Invalid parameter for print: "${t}"`);
@@ -750,7 +749,7 @@ export function parse(src) {
       : Object.hasOwn(PAREN_FILTERS, w) ? PAREN_FILTERS[w] : null);           // own keys only: not (constructor)
     if (named) { named(q, w); return; }
     if (['user', 'uid', 'newer', 'changed', 'user_touched', 'uid_touched'].includes(w)) {
-      throw new Unsupported(`filter (${w} …): bundles have no metadata (users, changesets, timestamps), so this can't be answered from them`);
+      throw new Unsupported(`filter (${w} …): bundles have no users, changesets or timestamps`);
     }
     if (peek()?.t === 'num' || isP('-')) {
       const vals = intList();

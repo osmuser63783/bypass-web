@@ -158,7 +158,7 @@ export class OutputMethods {
         }
         d.members.push(md);
       }
-      if (info.missing) ctx.notes.add('Some relation members are in tiles that are not loaded.');
+      if (info.missing) ctx.notes.add('Some relation members are outside the saved area.');
     }
     return addTags();
   }

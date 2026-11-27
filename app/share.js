@@ -23,7 +23,7 @@ let runOnOpen = false, linkView = false, linkHold = null;
 /** Whether a link asked to run on opening; only the first caller gets true (areas.js and start.js ask). */
 function takeRunOnOpen() { const r = runOnOpen; runOnOpen = false; return r; }
 /** Takes a link's query and view from the fragment, then clears it (a reload doesn't bring the link back). */
-const LINK_NEEDS_AREA = "This link runs a query on the map view's area. Click Load this area first: the query runs once the download is done.";
+const LINK_NEEDS_AREA = "Click Load this area to run this link's query.";
 function readLink() {
   const q = new URLSearchParams(location.hash.slice(1));
   if (!q.has("Q") && !q.has("C")) return false;
@@ -34,7 +34,7 @@ function readLink() {
   const hosts = q.has("Q") ? frontMatterHosts(q.get("Q")) : [];
   if (runOnOpen && hosts.length) {                  // a link doesn't get to make this browser contact other sites unasked
     runOnOpen = false;
-    linkHold = `This shared query's front matter loads files from ${hosts.join(", ")}. Read it, then press Run if that's fine.`;
+    linkHold = `This query loads files from ${hosts.join(", ")}. Check it, then press Run.`;
   }
   history.replaceState(null, "", location.pathname + location.search);
   return true;
@@ -52,7 +52,7 @@ async function copyShareLink(ev) {
   if (TOUCH && navigator.share) {                   // phones: the system's share sheet (messages, mail, copy)
     try { await navigator.share({ title: "Overpass query", url: link }); return; } catch (e) { if (e.name === "AbortError") return; }
   }
-  try { await navigator.clipboard.writeText(link); flash(ev?.currentTarget, "Copied"); setStatus("Copied a link to this query and view. It opens in this page, in whoever's browser, with their own saved areas.", "ok"); }
+  try { await navigator.clipboard.writeText(link); flash(ev?.currentTarget, "Copied"); setStatus("Link copied.", "ok"); }
   catch (e) { prompt("Link to this query and view:", link); }
 }
 document.getElementById("share").onclick = copyShareLink;
@@ -71,7 +71,7 @@ async function shareOrDownload(text, type, name) {
   downloadText(text, type, name);
 }
 function openExport() {
-  if (!last) { setStatus("Run a query first: Export saves its result.", "err"); return; }
+  if (!last) { setStatus("Run a query first.", "err"); return; }
   const n = last.elements.length, ids = osmIds(last.elements).length;
   $("ex-sub").textContent = `${n.toLocaleString()} element${n === 1 ? "" : "s"} from the last run (${ids.toLocaleString()} OSM object${ids === 1 ? "" : "s"}).`;
   $("ex-raw").textContent = "Raw data (" + ({ json: "JSON", xml: "OSM XML", csv: "CSV" }[last.format] || last.format) + ")";
@@ -79,8 +79,8 @@ function openExport() {
   const pts = last.elements.filter(pointOf).length;
   $("ex-comaps").disabled = !pts || pts > COMAPS_MAX_POINTS;
   $("ex-comaps-note").textContent = !pts ? "no results with a location" : pts > COMAPS_MAX_POINTS
-    ? `${pts.toLocaleString()} points is too many for one link: share a GPX or KML file and open it in CoMaps instead`
-    : `the ${pts} result${pts === 1 ? "" : "s"} as named points, in the CoMaps app (or on comaps.at)`;
+    ? `Too many points for a link (${pts.toLocaleString()}). Use GPX or KML.`
+    : `${pts} result${pts === 1 ? "" : "s"} as named points`;
   for (const [id, type] of [["ex-gpx", "application/gpx+xml"], ["ex-kml", "application/vnd.google-earth.kml+xml"]]) {
     const canShare = TOUCH && navigator.canShare?.({ files: [new File(["x"], "test." + id.slice(3), { type })] });   // some browsers share only images and text
     $(id).textContent = (canShare ? "Share " : "") + id.slice(3).toUpperCase();

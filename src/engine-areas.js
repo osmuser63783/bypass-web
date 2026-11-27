@@ -26,11 +26,10 @@ export class AreaMethods {
   areaOrIncomplete(r, ctx) {
     if (this.hasOverpassArea(r)) return true;
     if (!this.hasAreaTags(r)) return false;
-    this.requireComplete(r, 'Area');
+    this.requireComplete(r);
     if (this.tag(r, 'geodesk:missing_members') !== undefined) {
       const name = this.tag(r, 'name');
-      ctx.notes.add(`relation ${this.idOf(r)}${name ? ` (${name})` : ''} matches but is cut by the edge of this library's ` +
-        "extract, so it has no area here; use a library that contains all of it.");
+      ctx.notes.add(`Relation ${this.idOf(r)}${name ? ` (${name})` : ''} is cut by the bundle's edge and has no area here.`);
     }
     return false;
   }
@@ -110,15 +109,14 @@ export class AreaMethods {
     return v;
   }
   /** An area's outline is broken when members are in tiles that aren't loaded (partial.py _require_complete). */
-  requireComplete(r, what) {
+  requireComplete(r) {
     const t = this.tileOf(r), i = this.indexOf(r);
     if (t.typeOf(i) !== 2) return;
     const info = { missing: 0 };
     this.memberRefs(t, i, info);
     if (info.missing) {
       const name = this.tag(r, 'name');
-      throw new Incomplete(`${what} relation ${t.ids[i]}${name ? ` (${name})` : ''} has members in tiles that aren't loaded, ` +
-        'so its outline is incomplete and the answer would be wrong. Load the area it covers.', this.wsen(r));
+      throw new Incomplete(`Relation ${t.ids[i]}${name ? ` (${name})` : ''} reaches beyond the saved area. Load the rest of it.`, this.wsen(r));
     }
   }
 
@@ -128,7 +126,7 @@ export class AreaMethods {
     const rels = [], ways = [];
     const add = (kind, r) => {
       if (kind === 'way' && !this.wayIsClosed(r)) return;
-      this.requireComplete(r, 'Area');
+      this.requireComplete(r);
       (kind === 'way' ? ways : rels).push(r);
     };
     if (flt.kind === 'areaIds') {
@@ -226,13 +224,11 @@ export class AreaMethods {
     }
     if (beyond.size) {
       const names = [...beyond].sort();
-      ctx.notes.add(`is_in can't test ${names.length} area(s) that extend beyond the loaded tiles, e.g. ${names.slice(0, 5).join(', ')}; they are left out. Load more of the map to include them.`);
+      ctx.notes.add(`is_in left out ${names.length} area(s) that reach beyond the saved area, e.g. ${names.slice(0, 5).join(', ')}. Load this area to include them.`);
     }
     if (cut.size) {
       const names = [...cut].sort((a, b) => a[0] - b[0]).map(([id, n]) => `relation ${id}` + (n ? ` (${n})` : ''));
-      ctx.notes.add(`is_in leaves out ${cut.size} area(s) cut by the edge of this library's extract, as Overpass would on ` +
-        `the same extract: ${names.slice(0, 5).join(', ')}; ` +
-        (cut.size === 1 ? 'a library that holds it whole lists it.' : 'a library that holds them whole lists them.'));
+      ctx.notes.add(`is_in left out ${cut.size} area(s) cut by the bundle's edge: ${names.slice(0, 5).join(', ')}.`);
     }
     return out;
   }

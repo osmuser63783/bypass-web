@@ -185,8 +185,7 @@ export class QueryMethods {
   /** Untagged way nodes meeting the spatial filters (query.py _untagged_nodes): they need way-node IDs. */
   untaggedNodes(tests, emit) {
     if (!this.store.bundle.header.wayNodeIds) {
-      throw new Unsupported('This query matches nodes without tags, which a bundle only has as way nodes with IDs. ' +
-        this.noWayNodeIds);
+      throw new Unsupported('Untagged nodes need way-node IDs. ' + this.noWayNodeIds);
     }
     const boxes = tests.map(t => t.box).filter(Boolean);
     const lead = boxes.length ? boxes.reduce((a, b) => ((b.maxX - b.minX) * (b.maxY - b.minY) < (a.maxX - a.minX) * (a.maxY - a.minY) ? b : a)) : null;
@@ -395,7 +394,7 @@ export class QueryMethods {
         if (this.typeOf(r) !== 2) continue;
         const t = this.tileOf(r), i = this.indexOf(r), info = { missing: 0 };
         for (const m of this.memberRefs(t, i, info)) if (f.role === null || m.role === f.role) found.push(this.canon(m.ref));
-        if (info.missing) ctx.notes.add('Some relation members are in tiles that are not loaded.');
+        if (info.missing) ctx.notes.add('Some relation members are outside the saved area.');
       }
     } else if (f.rel === 'bn') {
       const nodes = src.filter(r => this.typeOf(r) === 0), ids = new Set(nodes);

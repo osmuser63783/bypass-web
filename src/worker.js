@@ -82,7 +82,7 @@ async function remote(url, { check = false } = {}) {
   }
   return remotes.get(url);
 }
-const REPLACED = 'The bundle was replaced by a newer one during the download. Click Load this area again to get the new data.';
+const REPLACED = 'New data came out during the download. Click Load this area again.';
 
 function info() {
   if (!cur) return null;
@@ -225,8 +225,7 @@ function countTags(store, key) {
 }
 const savedBytes = (meta) => Object.values(meta.tiles).reduce((a, n) => a + n, 0);
 function tooLarge(total) {
-  return new Error(`That would make the saved area ${fmtMB(total)}, more than the ${fmtMB(MAX_AREA_BYTES)} a browser tab ` +
-    'handles well. Zoom in, or start a separate saved area for the other place.');
+  return new Error(`The saved area would be ${fmtMB(total)}, over the ${fmtMB(MAX_AREA_BYTES)} limit. Zoom in, or use a new saved area.`);
 }
 const fmtMB = (n) => `${Math.round(n / 1e6).toLocaleString('en')} MB`;
 
@@ -357,7 +356,7 @@ const COMMANDS = {
   async load({ bbox, create, merge = [] }, progress) {
     if (!cur && create) await COMMANDS.create(create);
     if (!cur) throw new Error('No saved area is open.');
-    if (cur.meta.source.kind !== 'url') throw new Error('This saved area was imported from a file: there is no bundle to download more from.');
+    if (cur.meta.source.kind !== 'url') throw new Error('This area was imported from a file and can\'t be extended.');
     const src = await remote(cur.meta.source.url);
     const box = wsen(bbox);
     const meta = cur.meta;
@@ -419,7 +418,7 @@ const COMMANDS = {
   },
 
   async run({ query, bbox, center }) {
-    if (!cur) throw new Error('No saved area is open: pan to your area and click Load this area.');
+    if (!cur) throw new Error('No saved area open. Pan to your area and click Load this area.');
     const t0 = performance.now();
     const geoNotes = [];
     cur.engine.sync();
@@ -433,8 +432,8 @@ const COMMANDS = {
     const { format, contentType, body } = render(res, res.settings, 'xml');
     const asked = Number(res.settings.maxsize), limit = Math.min(MAX_RESULT_BYTES, asked > 0 ? asked : Infinity);
     if (body.length > limit) {
-      throw new Error(`The result is ${fmtMB(body.length)}, more than ${limit === MAX_RESULT_BYTES ? `the ${fmtMB(limit)} this page handles`
-        : `the query's [maxsize:${res.settings.maxsize}]`}. Narrow it down (a smaller area, more tags), or ask for less: out count, out center or out tags.`);
+      throw new Error(`Result too large (${fmtMB(body.length)}, limit ${limit === MAX_RESULT_BYTES ? fmtMB(limit)
+        : `[maxsize:${res.settings.maxsize}]`}). Use a smaller area or more tags, or out count, out center or out tags.`);
     }
     return { elements: res.elements, notes, ms, body, format, contentType, csv: res.settings.csv ?? null,
              expanded: expanded !== query ? expanded : null };

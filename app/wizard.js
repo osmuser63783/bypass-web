@@ -133,7 +133,7 @@ async function resolveKeys(pl) {
     const alt = [k + "s", k.replace(/s$/, "")].find(a => a !== k && used.includes(a));
     if (!alt) { notes.push(`No feature in this area has the key ${k}.`); continue; }
     pl.text = pl.text.replace(new RegExp(`\\b${k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=!?=)`, "g"), alt);
-    notes.push(`Using the key ${alt}: ${k} isn't used in this area.`);
+    notes.push(`Using ${alt} instead of ${k}.`);
   }
   return notes;
 }

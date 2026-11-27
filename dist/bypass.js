@@ -14,8 +14,7 @@ class Unsupported extends Error {}
  *  way-node IDs since its release of 10 November 2026, so only areas saved from earlier releases (or custom
  *  bundles saved without -w) lack them. An imported .gob file can't be loaded again, so its text says how to
  *  save one with them: both `gol build` and `gol save` need -w. */
-const NO_WAYNODE_IDS = 'This saved area has no way-node IDs: it was loaded from a bundle release before ' +
-  '10 November 2026 (or from a bundle saved without them). Load the area again from the current bundle.';
+const NO_WAYNODE_IDS = 'This saved area has no way-node IDs (older data). Load this area again to update it.';
 const NO_WAYNODE_IDS_FILE = 'This saved area has no way-node IDs: its .gob file was saved without them. ' +
   'Make the file again with -w in both steps (gol build -w, then gol save -w) and import that.';
 
@@ -3766,9 +3765,9 @@ const RECURSION_RESULTS = { r: [['node', 'way', 'relation', 'nwr', 'nw', 'wr', '
 
 // ---- settings ([out:…][timeout:…][bbox:…];), from the raw text as ql.py _settings does -----------------
 
-const UNSUPPORTED_SETTINGS = { date: "historical queries need OSM's edit history, which the local copy doesn't keep",
-  diff: "diff queries need OSM's edit history, which the local copy doesn't keep",
-  adiff: "diff queries need OSM's edit history, which the local copy doesn't keep" };
+const UNSUPPORTED_SETTINGS = { date: "needs edit history, which Bypass doesn't have",
+  diff: "needs edit history, which Bypass doesn't have",
+  adiff: "needs edit history, which Bypass doesn't have" };
 
 /** Index of the ']' closing a setting, skipping brackets and quotes inside it (ql.py _setting_end). */
 function settingEnd(t, i) {
@@ -4205,8 +4204,7 @@ function parse(src) {
       else if (t === 'asc' || t === 'qt') o.sort = t;
       else if (t === 'noids') o.ids = false;
       else if (t === 'meta' || t === 'attribution') {
-        throw new Unsupported(`out ${t}: version, timestamp, changeset and user are not in a bundle. ` +
-          'For editing, load the objects you found from the OSM API (e.g. JOSM load_object)');
+        throw new Unsupported(`out ${t}: version, timestamp, changeset and user are not in a bundle.`);
       } else if (t === 'count') o.count = true;
       else if (/^\d+$/.test(t)) o.limit = Number(t);
       else throw new SyntaxError(`parse error: Invalid parameter for print: "${t}"`);
@@ -4467,7 +4465,7 @@ function parse(src) {
       : Object.hasOwn(PAREN_FILTERS, w) ? PAREN_FILTERS[w] : null);           // own keys only: not (constructor)
     if (named) { named(q, w); return; }
     if (['user', 'uid', 'newer', 'changed', 'user_touched', 'uid_touched'].includes(w)) {
-      throw new Unsupported(`filter (${w} …): bundles have no metadata (users, changesets, timestamps), so this can't be answered from them`);
+      throw new Unsupported(`filter (${w} …): bundles have no users, changesets or timestamps`);
     }
     if (peek()?.t === 'num' || isP('-')) {
       const vals = intList();
@@ -5058,8 +5056,7 @@ class QueryMethods {
   /** Untagged way nodes meeting the spatial filters (query.py _untagged_nodes): they need way-node IDs. */
   untaggedNodes(tests, emit) {
     if (!this.store.bundle.header.wayNodeIds) {
-      throw new Unsupported('This query matches nodes without tags, which a bundle only has as way nodes with IDs. ' +
-        this.noWayNodeIds);
+      throw new Unsupported('Untagged nodes need way-node IDs. ' + this.noWayNodeIds);
     }
     const boxes = tests.map(t => t.box).filter(Boolean);
     const lead = boxes.length ? boxes.reduce((a, b) => ((b.maxX - b.minX) * (b.maxY - b.minY) < (a.maxX - a.minX) * (a.maxY - a.minY) ? b : a)) : null;
@@ -5268,7 +5265,7 @@ class QueryMethods {
         if (this.typeOf(r) !== 2) continue;
         const t = this.tileOf(r), i = this.indexOf(r), info = { missing: 0 };
         for (const m of this.memberRefs(t, i, info)) if (f.role === null || m.role === f.role) found.push(this.canon(m.ref));
-        if (info.missing) ctx.notes.add('Some relation members are in tiles that are not loaded.');
+        if (info.missing) ctx.notes.add('Some relation members are outside the saved area.');
       }
     } else if (f.rel === 'bn') {
       const nodes = src.filter(r => this.typeOf(r) === 0), ids = new Set(nodes);
@@ -5332,11 +5329,10 @@ class AreaMethods {
   areaOrIncomplete(r, ctx) {
     if (this.hasOverpassArea(r)) return true;
     if (!this.hasAreaTags(r)) return false;
-    this.requireComplete(r, 'Area');
+    this.requireComplete(r);
     if (this.tag(r, 'geodesk:missing_members') !== undefined) {
       const name = this.tag(r, 'name');
-      ctx.notes.add(`relation ${this.idOf(r)}${name ? ` (${name})` : ''} matches but is cut by the edge of this library's ` +
-        "extract, so it has no area here; use a library that contains all of it.");
+      ctx.notes.add(`Relation ${this.idOf(r)}${name ? ` (${name})` : ''} is cut by the bundle's edge and has no area here.`);
     }
     return false;
   }
@@ -5416,15 +5412,14 @@ class AreaMethods {
     return v;
   }
   /** An area's outline is broken when members are in tiles that aren't loaded (partial.py _require_complete). */
-  requireComplete(r, what) {
+  requireComplete(r) {
     const t = this.tileOf(r), i = this.indexOf(r);
     if (t.typeOf(i) !== 2) return;
     const info = { missing: 0 };
     this.memberRefs(t, i, info);
     if (info.missing) {
       const name = this.tag(r, 'name');
-      throw new Incomplete(`${what} relation ${t.ids[i]}${name ? ` (${name})` : ''} has members in tiles that aren't loaded, ` +
-        'so its outline is incomplete and the answer would be wrong. Load the area it covers.', this.wsen(r));
+      throw new Incomplete(`Relation ${t.ids[i]}${name ? ` (${name})` : ''} reaches beyond the saved area. Load the rest of it.`, this.wsen(r));
     }
   }
 
@@ -5434,7 +5429,7 @@ class AreaMethods {
     const rels = [], ways = [];
     const add = (kind, r) => {
       if (kind === 'way' && !this.wayIsClosed(r)) return;
-      this.requireComplete(r, 'Area');
+      this.requireComplete(r);
       (kind === 'way' ? ways : rels).push(r);
     };
     if (flt.kind === 'areaIds') {
@@ -5532,13 +5527,11 @@ class AreaMethods {
     }
     if (beyond.size) {
       const names = [...beyond].sort();
-      ctx.notes.add(`is_in can't test ${names.length} area(s) that extend beyond the loaded tiles, e.g. ${names.slice(0, 5).join(', ')}; they are left out. Load more of the map to include them.`);
+      ctx.notes.add(`is_in left out ${names.length} area(s) that reach beyond the saved area, e.g. ${names.slice(0, 5).join(', ')}. Load this area to include them.`);
     }
     if (cut.size) {
       const names = [...cut].sort((a, b) => a[0] - b[0]).map(([id, n]) => `relation ${id}` + (n ? ` (${n})` : ''));
-      ctx.notes.add(`is_in leaves out ${cut.size} area(s) cut by the edge of this library's extract, as Overpass would on ` +
-        `the same extract: ${names.slice(0, 5).join(', ')}; ` +
-        (cut.size === 1 ? 'a library that holds it whole lists it.' : 'a library that holds them whole lists them.'));
+      ctx.notes.add(`is_in left out ${cut.size} area(s) cut by the bundle's edge: ${names.slice(0, 5).join(', ')}.`);
     }
     return out;
   }
@@ -5697,7 +5690,7 @@ class RecurseMethods {
           if (mt !== 2) { out.add(c); if (mt === 1) stack.push(c); }
           else if (deep && !seenRel.has(c)) { seenRel.add(c); out.add(c); stack.push(c); }
         }
-        if (info.missing) ctx.notes.add('Some relation members are in tiles that are not loaded.');
+        if (info.missing) ctx.notes.add('Some relation members are outside the saved area.');
       }
     }
     return out;
@@ -6092,7 +6085,7 @@ class OutputMethods {
         }
         d.members.push(md);
       }
-      if (info.missing) ctx.notes.add('Some relation members are in tiles that are not loaded.');
+      if (info.missing) ctx.notes.add('Some relation members are outside the saved area.');
     }
     return addTags();
   }
@@ -6328,8 +6321,8 @@ class Engine {
     ctx.result.osm3s = this.osm3s(ctx);
     if (ctx.incomplete.size) {           // relations cut by the edge of the GOL (engine.py _run_info)
       const [rid, n] = ctx.incomplete.entries().next().value;
-      ctx.notes.add(`${ctx.incomplete.size} relation(s) have members outside this library; their member lists are incomplete ` +
-                    `(e.g. relation ${rid}: ${n} members missing).`);
+      ctx.notes.add(`${ctx.incomplete.size} relation(s) reach beyond the saved area and miss members ` +
+                    `(e.g. relation ${rid}: ${n} missing).`);
     }
     if (ctx.notes.size) ctx.result.bypass = { notes: [...ctx.notes] };
     if (ctx.remark) ctx.result.remark = ctx.remark;   // a runtime error Overpass reports and goes on after
@@ -7073,9 +7066,9 @@ class Geocoder {
   shortcut(kind, instr, notes) {
     const e = this.e;
     const f = this.best(instr, kind === 'geocodeArea');
-    if (f === null) throw new Unsupported(`{{${kind}:${instr}}}: no object named “${instr}” in the saved area (names are looked up in the saved data, not with Nominatim)`);
+    if (f === null) throw new Unsupported(`{{${kind}:${instr}}}: no object named “${instr}” in the saved area`);
     const typ = TYPE[e.typeOf(f)], id = e.idOf(f), name = e.tag(f, 'name');
-    notes.push(`{{${kind}:${instr}}} is ${typ} ${id}${name ? ` (${name})` : ''}, found in the saved data. Overpass Turbo asks Nominatim, which may pick a different object.`);
+    notes.push(`{{${kind}:${instr}}} is ${typ} ${id}${name ? ` (${name})` : ''}, found in the saved area.`);
     if (kind === 'geocodeId') return `${typ}(${id})`;
     if (kind === 'geocodeArea') return typ === 'way' ? `area(id:${WAY_AREA_OFFSET + id},${id})` : `area(id:${REL_AREA_OFFSET + id})`;
     const b = e.box(f);

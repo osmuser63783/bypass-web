@@ -25,19 +25,19 @@ if (ANALYTICS_TOKEN && navigator.doNotTrack !== "1" && !navigator.globalPrivacyC
 (async () => {
   let d;
   try { d = await call("libraries"); }
-  catch (e) { setStatus("Browser storage isn't available here: " + e.message + " (a private window may block it).", "err"); showInfo(null); return; }
+  catch (e) { setStatus("Can't use browser storage (" + e.message + "). Private windows may block it.", "err"); showInfo(null); return; }
   setDataState(d);
   const lastId = LS.get("library", "");
   const pick = d.libraries.find(f => f.id === lastId && !f.broken) || d.libraries.find(f => !f.broken);
   if (!pick) {
     showInfo(null);
     setStatus(runOnOpen ? LINK_NEEDS_AREA
-                        : "No saved area yet: pan the map to your area and click Load this area. Tiles come from Open Planet Data's planet bundle.");
+                        : "No saved area yet. Pan to your area and click Load this area.");
     return;
   }
   if (LS.get("opening", "") === pick.id) {          // it hung or crashed the tab last time: don't trap the page in it
     showInfo(null);
-    setStatus(`Opening ${pick.name} didn't finish last time, so it wasn't opened again. Open or delete it under Saved areas.`, "err");
+    setStatus(`${pick.name} didn't open last time. Open or delete it in Saved areas.`, "err");
     return;
   }
   await openLibrary(pick.id, pick.name);
