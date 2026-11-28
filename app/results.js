@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Bypass Web, app/results.js: Results: the Data and Table tabs, drawing and popups, JOSM, map-app links, tag values as links, Similar.
 // An ES module, loaded through app/main.js; it imports what it uses from the other modules and ui-map.js.
-import { button, esc, flash, fmtBytes, JOSM_LIMIT, MAP_LIMIT, setStatus, TABLE_LIMIT } from "./core.js";
+import { button, esc, flash, fmtBytes, JOSM_LIMIT, MAP_LIMIT, setStatus, TABLE_COLS, TABLE_FILTER_MS, TABLE_PAGE } from "./core.js";
 import { cm, TOUCH } from "./editor.js";
 import { outsideCoverage, rmap } from "./map.js";
 import { run } from "./run.js";
@@ -50,33 +50,104 @@ function parseCsvLine(l, sep) {               // Overpass's escape_csv quotes va
   out.push(cur); return out;
 }
 function csvCell(v) { const s = String(v ?? ""); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
-/** Rows for the Table tab and its CSV: a CSV result's own columns, else type, id, name, lat, lon and one column per tag key (most common first). */
+/** The Table tab's columns and cells, and its CSV: a CSV result's own columns, else type, id, name, lat, lon and one
+ *  column per tag key (most common first). Cells are read when asked for (`cell(row, column)`): all shops of a region
+ *  have thousands of tag keys, and a full grid of them took minutes to build. `text(row)` is what the filter searches. */
 function tableOf(res) {
   if (res.format === "csv" && res.csv) {
-    const lines = res.body.replace(/\n$/, "").split("\n").filter(l => l !== "").map(l => parseCsvLine(l, res.csv.sep));
-    const head = res.csv.header ? lines.shift() ?? [] : res.csv.fields.map(f => f.startsWith("::") ? "@" + f.slice(2) : f);
-    return { head, rows: lines };
+    const rows = res.body.replace(/\n$/, "").split("\n").filter(l => l !== "").map(l => parseCsvLine(l, res.csv.sep));
+    const head = res.csv.header ? rows.shift() ?? [] : res.csv.fields.map(f => f.startsWith("::") ? "@" + f.slice(2) : f);
+    return { head, n: rows.length, fixed: 0, cell: (i, j) => rows[i][j] ?? "", text: i => rows[i].join("\n") };
   }
-  const freq = new Map();
-  for (const e of res.elements) for (const k of Object.keys(e.tags || {})) if (k !== "name") freq.set(k, (freq.get(k) || 0) + 1);
+  const els = res.elements, freq = new Map();
+  for (const e of els) for (const k of Object.keys(e.tags || {})) if (k !== "name") freq.set(k, (freq.get(k) || 0) + 1);
   const keys = [...freq.entries()].sort((a, b) => b[1] - a[1]).map(([k]) => k);
-  const head = ["type", "id", "name", "lat", "lon", ...keys];
-  const rows = res.elements.map(e => {
-    const p = e.lat !== undefined ? e : e.center || {};
-    return [e.type, e.id ?? "", (e.tags || {}).name ?? "", p.lat ?? "", p.lon ?? "", ...keys.map(k => (e.tags || {})[k] ?? "")];
-  });
-  return { head, rows };
+  const fixed = [e => e.type, e => e.id ?? "", e => (e.tags || {}).name ?? "",
+                 e => (e.lat !== undefined ? e : e.center || {}).lat ?? "", e => (e.lat !== undefined ? e : e.center || {}).lon ?? ""];
+  return { head: ["type", "id", "name", "lat", "lon", ...keys], n: els.length, fixed: fixed.length,
+           cell: (i, j) => j < fixed.length ? fixed[j](els[i]) : (els[i].tags || {})[keys[j - fixed.length]] ?? "",
+           text: i => { const e = els[i]; return `${e.type} ${e.id ?? ""}\n` + Object.entries(e.tags || {}).map(([k, v]) => `${k}=${v}`).join("\n"); } };
 }
 const TABLE_PLAIN = new Set(["type", "id", "lat", "lon"]);   // the Table's own columns: not tags, never links
-const tableCSV = ({ head, rows }) => [head, ...rows].map(r => r.map(csvCell).join(",")).join("\n") + "\n";
+/** The rows to show, as row numbers: those whose text has every word of `filter` (any case; `shop=bakery` matches the
+ *  tag), sorted by column `col` (numbers as numbers, empty cells last) when one is chosen. `texts` caches the rows'
+ *  lower-case text between calls. */
+function tableRows(t, filter, col, desc, texts) {
+  let ix = Array.from({ length: t.n }, (_, i) => i);
+  const words = filter.toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length) ix = ix.filter(i => { const s = texts[i] ??= t.text(i).toLowerCase(); return words.every(w => s.includes(w)); });
+  if (col >= 0) {
+    const vals = new Map(ix.map(i => [i, t.cell(i, col)]));
+    const num = v => typeof v === "number" ? v : v !== "" && isFinite(v) ? Number(v) : NaN;
+    ix.sort((a, b) => {
+      const x = vals.get(a), y = vals.get(b);
+      if (x === "" || y === "") return x === y ? a - b : x === "" ? 1 : -1;
+      const p = num(x), q = num(y);
+      const c = !isNaN(p) && !isNaN(q) ? p - q : String(x).localeCompare(String(y), undefined, { numeric: true, sensitivity: "base" });
+      return (desc ? -c : c) || a - b;
+    });
+  }
+  return ix;
+}
+function tableCSV(t) {
+  const out = [t.head.map(csvCell).join(",")];
+  for (let i = 0; i < t.n; i++) { const r = []; for (let j = 0; j < t.head.length; j++) r.push(csvCell(t.cell(i, j))); out.push(r.join(",")); }
+  return out.join("\n") + "\n";
+}
+/** The Table tab: a page of rows at a time, a filter box, and a click on a column's heading sorts by it (again: the
+ *  other way round; a third time: the result's own order). */
 function showTable(res) {
-  const box = document.getElementById("table"), t = tableOf(res), { head, rows } = t;
-  if (!rows.length) { box.innerHTML = '<div class="empty">No rows.</div>'; return; }
-  box.innerHTML = `<div class="dbar"><span class="muted" style="flex:1">${rows.length.toLocaleString()} rows × ${head.length} columns` +
-    (rows.length > TABLE_LIMIT ? ` (the first ${TABLE_LIMIT.toLocaleString()} shown)` : "") + "</span></div>" +
-    "<table><thead><tr>" + head.map(h => `<th>${esc(h)}</th>`).join("") + "</tr></thead><tbody>" +
-    rows.slice(0, TABLE_LIMIT).map(r => "<tr>" + r.map((c, j) => `<td${typeof c === "number" ? ' class="num"' : ""}>${TABLE_PLAIN.has(head[j]) || /^[@:]/.test(head[j]) ? esc(c) : formatTagValue(head[j], c)}</td>`).join("") + "</tr>").join("") + "</tbody></table>";
-  box.firstChild.appendChild(button("Download CSV", () => downloadText(tableCSV(t), "text/csv", "bypass-table.csv"), "All rows, for a spreadsheet"));
+  const $ = id => document.getElementById(id), box = $("table"), t = tableOf(res);
+  if (!t.n) { box.innerHTML = '<div class="empty">No rows.</div>'; return; }
+  const st = { filter: "", col: -1, desc: false, page: 0, allCols: false, ix: null, texts: [] };
+  box.innerHTML = '<div class="dbar"><span class="muted" id="tb-count"></span>' +
+    '<input id="tb-filter" type="search" placeholder="Filter rows, e.g. bakery or shop=bakery" style="flex:1;min-width:140px">' +
+    '<span id="tb-nav"></span></div><div id="tb-grid"></div>';
+  const bar = box.firstChild, nav = $("tb-nav");
+  const prev = button("‹", () => { st.page--; draw(); }, "Previous page"), next = button("›", () => { st.page++; draw(); }, "Next page");
+  const where = document.createElement("span"); where.className = "muted"; where.style.margin = "0 6px";
+  nav.append(prev, where, next);
+  const extra = t.head.length - t.fixed - TABLE_COLS;
+  const cols = button("", () => { st.allCols = !st.allCols; draw(); });
+  if (extra > 0) bar.appendChild(cols);
+  bar.appendChild(button("Download CSV", () => downloadText(tableCSV(t), "text/csv", "bypass-table.csv"), "All rows and columns, for a spreadsheet"));
+  function draw() {
+    st.ix ??= tableRows(t, st.filter, st.col, st.desc, st.texts);
+    const n = st.ix.length, pages = Math.max(1, Math.ceil(n / TABLE_PAGE));
+    st.page = Math.min(Math.max(st.page, 0), pages - 1);
+    const from = st.page * TABLE_PAGE, rows = st.ix.slice(from, from + TABLE_PAGE);
+    const ncol = st.allCols || extra <= 0 ? t.head.length : t.fixed + TABLE_COLS;
+    $("tb-count").textContent = (n === t.n ? `${n.toLocaleString()} rows` : `${n.toLocaleString()} of ${t.n.toLocaleString()} rows`) +
+      ` × ${t.head.length.toLocaleString()} columns`;
+    where.textContent = n ? `${(from + 1).toLocaleString()}–${(from + rows.length).toLocaleString()}` : "0";
+    prev.disabled = st.page === 0; next.disabled = st.page >= pages - 1;
+    cols.textContent = st.allCols ? `The ${TABLE_COLS} most common columns` : `All ${(t.head.length - t.fixed).toLocaleString()} tag columns`;
+    let h = "<table><thead><tr>";
+    for (let j = 0; j < ncol; j++)
+      h += `<th data-col="${j}" title="Sort by this column">${esc(t.head[j])}${j === st.col ? (st.desc ? " ▼" : " ▲") : ""}</th>`;
+    h += "</tr></thead><tbody>";
+    for (const i of rows) {
+      h += "<tr>";
+      for (let j = 0; j < ncol; j++) {
+        const c = t.cell(i, j), k = t.head[j];
+        h += `<td${typeof c === "number" ? ' class="num"' : ""}>${TABLE_PLAIN.has(k) || /^[@:]/.test(k) ? esc(c) : formatTagValue(k, c)}</td>`;
+      }
+      h += "</tr>";
+    }
+    $("tb-grid").innerHTML = h + "</tbody></table>" + (n ? "" : '<div class="empty">No rows match the filter.</div>');
+  }
+  $("tb-grid").onclick = ev => {
+    const th = ev.target.closest("th"); if (!th) return;
+    const j = +th.dataset.col;
+    if (st.col !== j) { st.col = j; st.desc = false; } else if (!st.desc) st.desc = true; else st.col = -1;
+    st.ix = null; st.page = 0; draw();
+  };
+  let wait = null;
+  $("tb-filter").oninput = ev => {
+    clearTimeout(wait);
+    wait = setTimeout(() => { st.filter = ev.target.value; st.ix = null; st.page = 0; draw(); }, TABLE_FILTER_MS);
+  };
+  draw();
 }
 
 // ---- drawing (ui-map.js toGeoJSON), popups, JOSM

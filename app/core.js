@@ -50,7 +50,9 @@ const LS = { get(k, d) { try { const v = localStorage.getItem(LS_PREFIX + k); re
              set(k, v) { try { localStorage.setItem(LS_PREFIX + k, v); } catch (e) {} } };
 const DEFAULT_QUERY = '// Ctrl/Cmd+Enter runs the query; Examples has more\n[out:json];\nnwr[shop][!opening_hours]({{bbox}});\nout center;';
 const MAP_LIMIT = 200000;              // elements drawn on the map at most (MapLibre copes; the browser tab is the limit)
-const TABLE_LIMIT = 5000;              // rows shown in the Table tab (Download CSV has all of them)
+const TABLE_PAGE = 100;                // rows on one page of the Table tab
+const TABLE_COLS = 30;                 // tag columns shown at first, the most common ones (a button shows all)
+const TABLE_FILTER_MS = 200;           // typing in the Table's filter: wait this long before filtering
 const JOSM_LIMIT = 2000;               // objects sent to JOSM's remote control at once
 const $ = (id) => document.getElementById(id);
 function button(label, fn, title) {
@@ -133,4 +135,4 @@ const fmtDay = ms => ms > 0 ? new Date(ms).toLocaleDateString([], { day: "numeri
 const srcLabel = s => s.kind === "url" ? new URL(s.url).host + " · " + new URL(s.url).pathname.split("/").pop() : "file " + s.name;
 
 export { $, ANALYTICS_TOKEN, button, call, DEFAULT_QUERY, DEFAULT_SOURCE, esc, flash, fmtBytes, fmtDate, fmtDay,
-  JOSM_LIMIT, LS, MAP_LIMIT, restartWorker, setStatus, shownUrl, srcLabel, TABLE_LIMIT, withClient, worker };
+  JOSM_LIMIT, LS, MAP_LIMIT, restartWorker, setStatus, shownUrl, srcLabel, TABLE_COLS, TABLE_FILTER_MS, TABLE_PAGE, withClient, worker };
