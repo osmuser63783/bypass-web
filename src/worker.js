@@ -243,7 +243,7 @@ function placeName(box) {
   const inBox = (el) => el.lat >= s && el.lat <= n && el.lon >= w && el.lon <= e;
   // nearest first, but places inside the box before those just outside it
   const nearest = (list) => list.sort((a, b) => (inBox(b) - inBox(a)) || km(a.lat, a.lon) - km(b.lat, b.lon))[0];
-  // the city if one is within 12 km (Cramond is in Edinburgh, not South Queensferry), else a town
+  // the city if one is within 12 km (a suburb belongs to its city, not to the nearer town), else a town
   const big = nearest(els.filter(el => el.tags.place === 'city' && km(el.lat, el.lon) < 12)) ||
     nearest(els.filter(el => ['city', 'town'].includes(el.tags.place) && km(el.lat, el.lon) < 25));
   // a suburb or village in or near the box first; a neighbourhood or hamlet only when there's none

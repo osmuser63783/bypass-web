@@ -44,6 +44,8 @@ function showWizardExamples(place) {
     "shop not checked for 2 years", "cafes within 200 m of a pub", "tourism=museum or tourism=gallery",
     "type:node and amenity=post_box", place ? `bench within 300 m of ${place}` : "bench near playground",
     place ? `cafe in ${place}` : "cafe global"];
+  // the Syntax list's place examples name the same place (index.html: .wiz-place)
+  for (const el of document.querySelectorAll(".wiz-place")) el.textContent = place || "Paris";
   const box = document.getElementById("wiz-chips");
   box.innerHTML = "";
   for (const c of chips) box.appendChild(button(c, () => { wizIn.value = c; wizPreview(); wizIn.focus(); }));
@@ -52,7 +54,7 @@ document.getElementById("wizbtn").onclick = openWizard;
 document.getElementById("wiz-close").onclick = () => { wizov.hidden = true; };
 wizov.addEventListener("click", ev => { if (ev.target === wizov) wizov.hidden = true; });
 document.addEventListener("keydown", ev => { if (ev.key === "Escape") wizov.hidden = true; });
-/** Quotes a free-form name and a place that contain spaces ("Drinking Water around Edinburgh Castle"). */
+/** Quotes a free-form name and a place that contain spaces ("Drinking Water around Tower Bridge"). */
 /**
  * Quotes the multi-word names the wizard's grammar needs quoted: each free-form part of an and/or chain
  * ("bathing place and toilets!=*" -> "\"bathing place\" and toilets!=*"), and the place after in/around.
@@ -244,7 +246,7 @@ async function wizBuildSimple(text, comment) {
 // "cafe within 200 m of pub", "bench near playground": near features of a kind, not a place. The wizard's "around"
 // only knows places ({{geocodeCoords:…}}), so this becomes two steps: those features in the view, then the
 // others within the radius of any of them. When the part after "of" isn't a kind of feature (a place name such
-// as "Leith"), the wizard's own "around" handles it.
+// as "Soho"), the wizard's own "around" handles it.
 const NEAR_DEFAULT_M = 100;
 const NEAR = /^(.+?)\s+(?:within\s+(\d+(?:\.\d+)?)\s*(m|km|metres?|meters?|kilometres?|kilometers?)\s+of|near)\s+(.+)$/i;
 const statementsOf = (q) => (/\(\n([\s\S]*?)\n\);/.exec(q) || [])[1];

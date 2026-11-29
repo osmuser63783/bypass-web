@@ -53,7 +53,7 @@ export function allCovered(cells, z, bbox) {
  * Whether the complete-data cells ("col,row" on the grid of zoom `z`) cover the view box ([s, w, n, e]) enough to
  * run without asking: MOSTLY_COVERED of its area, or ACROSS_COVERED of its width or of its height (the columns
  * or rows with any covered cell: a narrow country, or a city filling a wide view). The served page's rule
- * (bypass-py server_plan.mostly_covers), measured on what the map outlines.
+ * (bypass-py server.plan.mostly_covers), measured on what the map outlines.
  */
 export function mostlyCovered(cells, z, bbox) {
   if (!cells.size) return false;

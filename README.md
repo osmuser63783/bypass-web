@@ -68,9 +68,9 @@ step, so the same files run in browsers and in Node 18 or later. `serve.py` send
 so edits show on reload.
 
 ```bash
-node test/examples.mjs <bundle.gob>   # the page's examples, on a bundle file
+node test/examples.mjs <bundle.gob> <lat,lon> <place>   # the page's examples, on a bundle file
 node test/share-links.mjs             # share links keep the front matter and camera; R's check lists every host
-node test/merge-areas.mjs <bundle.gob> # a download between two saved areas merges them into one
+node test/merge-areas.mjs <bundle.gob> <lat,lon>       # a download between two saved areas merges them into one
 ```
 
 - **Hosting it:** `node tools-release.mjs` writes `site/`, the folder to upload to any static host. Its files

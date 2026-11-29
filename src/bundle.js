@@ -176,7 +176,7 @@ function guid(b) {
 // ---- tiles and Mercator (libgeodesk Tile.h, Mercator.h) -------------------------------------------------
 
 // GeoDesk's own constant (libgeodesk geom/Mercator.h), not 2^32: with 2^32 a box edge can round to the next
-// integer, so a point exactly on it falls outside (node 538411219 at 55.9477)
+// integer, so a point exactly on it falls outside (seen with one node)
 const MAP_WIDTH = 4294967294.9999;
 
 export const xFromLon = (lon) => Math.round(MAP_WIDTH * lon / 360);

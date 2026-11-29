@@ -423,7 +423,7 @@ function insideRing([x, y], ring) {
 }
 
 class ResultMap {
-  constructor(el, { basemap = DEFAULT_BASEMAP, center = [55.9533, -3.1883], zoom = 14, onError, onStyleError, onAreaClick, onStyleSource } = {}) {
+  constructor(el, { basemap = DEFAULT_BASEMAP, center = [52.52, 13.405], zoom = 14, onError, onStyleError, onAreaClick, onStyleSource } = {}) {
     this.el = el;
     this.basemapName = BASEMAPS[basemap] ? basemap : DEFAULT_BASEMAP;
     this.state = { coverage: null, boxes: {}, fc: { type: "FeatureCollection", features: [] }, userLayers: null, userSources: null, terrain: null, styleUrl: null, others: EMPTY_FC };
