@@ -181,6 +181,18 @@ body[data-splitting="rows"], body[data-splitting="rows"] * { cursor: row-resize 
 .maplibregl-popup-content hr { border: 0; border-top: 1px solid var(--border); margin: 8px 0; }
 #basemap { position: absolute; top: 10px; left: 10px; z-index: 2; font-size: 12.5px; padding: 3px 6px; box-shadow: 0 1px 4px rgba(0,0,0,.2); }
 #basemap[hidden] { display: none; }
+/* the map's place search (ui-map.js PlaceSearch), under the basemap menu */
+.maplibregl-ctrl-top-left .maplibregl-ctrl.ol-search { margin-top: 40px; width: 210px; max-width: calc(100vw - 90px); background: var(--panel); color: var(--text); }
+.ol-search input { display: block; width: 100%; height: 29px; border: 0; border-radius: 4px; padding: 0 8px; font: inherit; font-size: 13px; background: transparent; color: inherit; }
+.ol-search input:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.ol-search-out { border-top: 1px solid var(--border); max-height: 240px; overflow: auto; }
+.ol-search-out[hidden] { display: none; }
+.maplibregl-ctrl-group.ol-search .ol-search-out button { display: block; width: 100%; height: auto; padding: 5px 8px; border: 0; border-radius: 0;
+  text-align: left; font-size: 13px; background: none; color: inherit; transform: none; box-shadow: none; }
+.maplibregl-ctrl-group.ol-search .ol-search-out button:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.ol-search-out button span { margin-left: 6px; color: var(--muted); font-size: 12px; }
+.ol-search-out button small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
+.ol-search-msg { padding: 5px 8px; color: var(--muted); font-size: 12.5px; }
 .empty { color: var(--muted); padding: 24px; }
 /* overlays: download progress and the data panel */
 .overlay { position: fixed; inset: 0; background: rgba(10, 14, 20, .45); display: flex; align-items: center;
@@ -257,6 +269,7 @@ select optgroup { font-weight: 600; }
 @media (pointer: coarse) {
   button, select { min-height: 40px; }
   #tabs button { min-height: 40px; }
+  .maplibregl-ctrl-top-left .maplibregl-ctrl.ol-search { margin-top: 56px; }      /* below the taller basemap menu */
   input, select, textarea, #wiz-in { font-size: 16px; }
   .maplibregl-popup-content .acts a, .maplibregl-popup-content .acts button { padding: 8px 10px; }
 }
@@ -488,7 +501,7 @@ header { min-width: 0; overflow: hidden; }
     <h3>How accurate are the results?</h3>
     <p>Bypass reads the same query language as Overpass, and its answers have been checked against the real Overpass API running on the same map data. The test covers about 3,000 queries, real and synthetic ones. The answers match (the same objects, with the same tags and shapes, in the same order), except the following known differences:</p>
     <ul>
-      <li><strong>The data is up to a day old:</strong> public Overpass servers are usually minutes behind OpenStreetMap. The data Bypass uses is rebuilt daily (date in the header). When newer data is out, Load this area offers an update.</li>
+      <li><strong>The data is up to a day old:</strong> public Overpass servers are usually minutes behind OpenStreetMap. The data Bypass uses is rebuilt daily (date in the header). To get newer data, click Update in Saved areas.</li>
       <li><strong>Only inside your saved area:</strong> the data is complete inside the outlined area. Results beyond it may be missing; they're dimmed, and Load this area fills the gap. A query about a place that reaches outside it asks you to load the rest.</li>
       <li><strong>Relations that reach beyond your saved area,</strong> such as bus routes or borders, miss their members outside it, in the results and on the map. The Notes tab says so. Load the rest to complete them. A relation used as an area (<code>area[…]</code>, <code>map_to_area</code>) must be complete, and the query asks you to load the rest.</li>
       <li><strong>No edit history:</strong> with Overpass, you can check who edited what and when, version numbers and old states of the map. Bypass does not support this. Queries that ask for them (<code>out meta</code>, <code>[date:]</code>, <code>[diff:]</code>, filters on user or version) are refused rather than answered without them. Load into JOSM fetches the current versions from OpenStreetMap when you want to edit.</li>
@@ -510,6 +523,7 @@ header { min-width: 0; overflow: hidden; }
       <li>any address a query's <code>style:</code> section names (styles, tiles, icons). A shared link whose query does this doesn't run until you press Run.</li>
     </ul>
     <p>Only when you click: <strong>Load into JOSM</strong> talks to JOSM on your own computer, which then downloads the objects from the OpenStreetMap API. <strong>Open in CoMaps</strong> puts the results' names and positions in the link, so comaps.at sees them if the app isn't installed. Links to openstreetmap.org, Wikidata and other sites open those sites.</p>
+    <p><strong>Your location</strong>, when you click the map's locate button: your browser finds it and the page shows it on the map without sending it anywhere. Place search looks names up in your saved area, not online.</p>
     <p><strong>Kept in this browser</strong>, for this site only: saved areas, saved queries and settings. Saved areas has Delete; clearing this site's data in your browser removes everything.</p>
     <p><strong>Share links</strong> carry the query and map view after the # in the address: anyone who opens the link can read them, but browsers don't send that part to the site serving this page.</p>
     <h3>Source code</h3>

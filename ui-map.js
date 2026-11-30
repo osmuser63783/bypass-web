@@ -422,8 +422,60 @@ function insideRing([x, y], ring) {
   return inside;
 }
 
+// ---- finding a place by name: a box on the map. The page looks the name up in its own data, as its geocode
+// shortcuts do (`find(name)` → [{ name, kind, bbox: [s, w, n, e] }], best first); one hit is shown at once,
+// several are listed to pick from.
+const PLACE_REGIONS = 2;                 // regions under a place search hit: the two largest that differ ("Tasmania, Australia")
+const PLACE_MAX_ZOOM = 16;               // a place that is a point (or tiny) is shown at this zoom
+const PLACE_POINT_ZOOM = { city: 12, town: 13, municipality: 13, borough: 14, suburb: 14, village: 14, quarter: 15,
+  neighbourhood: 15, hamlet: 15 };        // a place mapped only as a point, by its place=*
+class PlaceSearch {
+  constructor(find, where, go) { this.find = find; this.where = where; this.go = go; }
+  onAdd() {
+    const el = this.el = document.createElement("div");
+    el.className = "maplibregl-ctrl maplibregl-ctrl-group ol-search";
+    el.innerHTML = '<form role="search"><input type="search" placeholder="Find a place" aria-label="Find a place by name" ' +
+      'autocomplete="off" spellcheck="false" enterkeyhint="search"></form><div class="ol-search-out" hidden></div>';
+    const form = el.querySelector("form"), input = el.querySelector("input"), out = el.querySelector(".ol-search-out");
+    const close = () => { out.hidden = true; out.replaceChildren(); };
+    const say = (text) => { out.replaceChildren(Object.assign(document.createElement("div"), { className: "ol-search-msg", textContent: text })); out.hidden = false; };
+    form.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const name = input.value.trim();
+      if (!name) { close(); return; }
+      say("Looking…");
+      let hits;
+      try { hits = await this.find(name); } catch (e) { say(e.message); return; }
+      if (input.value.trim() !== name) return;            // typed on meanwhile
+      // a place node inside an area of the same name is that place twice: the area is kept
+      const point = ([s, w, n, e]) => s === n && w === e;
+      hits = hits.filter(h => !point(h.bbox) || !hits.some(o => o.name === h.name && !point(o.bbox) &&
+        o.bbox[0] <= h.bbox[0] && o.bbox[1] <= h.bbox[1] && h.bbox[2] <= o.bbox[2] && h.bbox[3] <= o.bbox[3]));
+      if (!hits.length) { say(`No place called “${name}” ${this.where}.`); return; }
+      if (hits.length === 1) { close(); this.go(hits[0]); return; }
+      // under each hit, the regions that tell it from the others: not those all share, nor its own name
+      const shared = new Set((hits[0].regions ?? []).filter(r => hits.every(h => h.regions?.includes(r))));
+      out.replaceChildren(...hits.map(h => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.append(h.name, Object.assign(document.createElement("span"), { textContent: h.kind }));
+        const where = (h.regions ?? []).filter(r => !shared.has(r) && r !== h.name).slice(0, PLACE_REGIONS).reverse();
+        if (where.length) b.append(Object.assign(document.createElement("small"), { textContent: where.join(", ") }));
+        b.onclick = () => { close(); this.go(h); };
+        return b;
+      }));
+      out.hidden = false;
+    };
+    input.addEventListener("input", () => { if (!input.value) close(); });
+    input.addEventListener("keydown", (ev) => { if (ev.key === "Escape") { close(); input.blur(); } });
+    return el;
+  }
+  onRemove() { this.el.remove(); }
+}
+
 class ResultMap {
-  constructor(el, { basemap = DEFAULT_BASEMAP, center = [52.52, 13.405], zoom = 14, onError, onStyleError, onAreaClick, onStyleSource } = {}) {
+  /** `placeSearch`: { find, where } for the place box (PlaceSearch), or null for none. */
+  constructor(el, { basemap = DEFAULT_BASEMAP, center = [52.52, 13.405], zoom = 14, onError, onStyleError, onAreaClick, onStyleSource, placeSearch = null } = {}) {
     this.el = el;
     this.basemapName = BASEMAPS[basemap] ? basemap : DEFAULT_BASEMAP;
     this.state = { coverage: null, boxes: {}, fc: { type: "FeatureCollection", features: [] }, userLayers: null, userSources: null, terrain: null, styleUrl: null, others: EMPTY_FC };
@@ -438,6 +490,12 @@ class ResultMap {
       attributionControl: false, hash: false, maxPitch: MAX_PITCH });
     this.map.addControl(new SafeAttribution(), "bottom-right");
     this.map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "top-right");
+    // the browser's own location: shown on the map, sent nowhere
+    this.map.addControl(new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, fitBoundsOptions: { maxZoom: PLACE_MAX_ZOOM } }), "top-right");
+    if (placeSearch) this.map.addControl(new PlaceSearch(placeSearch.find, placeSearch.where, ({ kind, bbox: [s, w, n, e] }) => {
+      if (s === n && w === e) this.map.jumpTo({ center: [w, s], zoom: PLACE_POINT_ZOOM[kind] ?? PLACE_MAX_ZOOM });
+      else this.fit([s, w, n, e], PLACE_MAX_ZOOM);
+    }), "top-left");
     this.map.addControl(new maplibregl.ScaleControl({ unit: "metric" }), "bottom-left");
     this.ready = false;                    // isStyleLoaded() stays false while tiles load, so track style.load
     this.map.on("style.load", () => {

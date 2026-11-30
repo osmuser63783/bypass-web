@@ -27,6 +27,9 @@ const FRESH = (type, set, geom) => `${set}.poi; convert ${type} ::=::, ::id=id()
   '  bucket=t["check_date"] == "" ? "none"\n    : (t["check_date"] >= "{{date:1 year}}" ? "green"\n' +
   '    : (t["check_date"] >= "{{date:5 years}}" ? "orange" : "red"));\nout geom;';
 /** One circle layer of the freshness map: radius r, colours for green, orange, red and none. */
+/** The 3D example's bus stops as a circle layer; `extra`: more paint lines. */
+const STOPS = (extra) => '    - type: circle\n      filter: ["==", ["get", "@geometry"], "point"]\n      circle-radius: 5\n' +
+  `      circle-color: "#1d4ed8"\n${extra}      circle-stroke-color: white\n      circle-stroke-width: 1.5\n`;
 const GLOW = (r, c) => `    - type: circle\n      paint:\n        circle-blur: ${r > 3 ? 3 : 0}\n        circle-radius: ${r}\n` +
   `        circle-color:\n          - match\n          - [get, bucket]\n          - green\n          - ${c[0]}\n          - orange\n` +
   `          - ${c[1]}\n          - red\n          - ${c[2]}\n          - ${c[3]}\n`;
@@ -141,14 +144,16 @@ var EXAMPLES = [
     '    # hillshade goes on the land and water, under the basemap\'s roads and buildings, by itself\n' +
     '    - type: hillshade\n      source: hillshade\n' +
     '      hillshade-exaggeration: 0.4\n' +
+    '    # the stops twice: under the buildings at full strength, so a building in front hides them, and over\n' +
+    '    # them, faint, so a stop behind one still shows a little (circles don\'t hide behind 3D by themselves)\n' +
+    `${STOPS("")}` +
     '    - type: fill-extrusion\n      filter: ["==", ["get", "@geometry"], "area"]\n' +
     `      fill-extrusion-height:\n        ${HEIGHT_EXPR("        ")}\n` +
     `      fill-extrusion-base:\n        ${BASE_EXPR("        ")}\n` +
     '      fill-extrusion-color:\n' +
     '        ["match", ["get", "bus_stop_m"], "100", "#1a9850", "200", "#91cf60", "400", "#fdae61", "#d73027"]\n' +
     '      fill-extrusion-opacity: 0.9\n' +
-    '    - type: circle\n      filter: ["==", ["get", "@geometry"], "point"]\n      circle-radius: 5\n' +
-    '      circle-color: "#1d4ed8"\n      circle-stroke-color: white\n      circle-stroke-width: 1.5\n---\n' +
+    `${STOPS("      circle-opacity: 0.3\n      circle-stroke-opacity: 0.3\n")}---\n` +
     '[out:json][timeout:120];\n' +
     'wr[building]({{bbox}})->.outlines;\n' +
     'wr["building:part"]({{bbox}})->.parts;\n' +

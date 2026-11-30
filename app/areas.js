@@ -102,31 +102,38 @@ function names(list) {
 let runAfterDownload = false;             // the dialogue came from Run: the query runs once the area is in
 /**
  * Load this area's dialogue for a view box. `lead`: a first line saying why it opened (from Run: no saved data here),
- * and `runAfter`: run the query once the tiles are in, or once the saved area that has them is open.
+ * and `runAfter`: run the query once the tiles are in, or once the saved area that has them is open. `update`: Saved
+ * areas' Update for the area `forced` (with its `url`), `bbox` one of its own boxes: offers the update when the
+ * bundle is newer (the whole area comes again), else says it's up to date.
  */
 async function loadArea(bbox, forced = null, opts = {}) {
-  const { lead = null, runAfter = false } = opts;
+  const { lead = null, runAfter = false, update = false } = opts;
   runAfterDownload = runAfter;
   bbox = clampBox(bbox);
   const [s, w, n, e] = bbox;
   const hkm = (n - s) * 111.32, wkm = (e - w) * 111.32 * Math.cos((s + n) / 2 * Math.PI / 180);
   const km = v => v.toFixed(v < 10 ? 1 : 0);
-  const url = info?.canLoad ? info.source.url : LS.get("source", DEFAULT_SOURCE);
-  dlShow("Download this area", "Reading tile index (about 770 KB)…");
-  rmap.setBox("download", [s, w, n, e]);
+  const url = update ? forced.url : info?.canLoad ? info.source.url : LS.get("source", DEFAULT_SOURCE);
+  dlShow(update ? `Update ${forced.name}` : "Download this area", "Reading tile index (about 770 KB)…");
+  if (!update) rmap.setBox("download", [s, w, n, e]);
   const body = document.getElementById("dl-body");
   dlButtons({ label: "Download", disabled: true }, { label: "Cancel", fn: dlClose });
   const libs = await listLibraries();
   const target = forced ?? await pickTarget(bbox, url, libs);
   const targetName = target.kind === "open" ? info.name : target.kind === "other" ? target.name : "a new saved area";
   // the other saved areas this view touches are merged into the target (not into a new area: that's asked for apart)
-  const merge = target.kind === "new" ? [] : areasToMerge(libs, target.kind === "open" ? info.id : target.id, url, bbox);
+  const merge = update || target.kind === "new" ? [] : areasToMerge(libs, target.kind === "open" ? info.id : target.id, url, bbox);
   let host = url;
   try { host = new URL(url).host; } catch (e) { /* a typed URL that doesn't parse: shown as it is */ }
-  document.getElementById("dl-sub").textContent = `${km(wkm)} × ${km(hkm)} km into ${targetName}, from ${host}`;
+  document.getElementById("dl-sub").textContent = update ? `All of ${targetName}, from ${host}` : `${km(wkm)} × ${km(hkm)} km into ${targetName}, from ${host}`;
   let est;
   try { est = await call("estimate", { bbox, url, target: target.kind === "open" ? undefined : target.kind === "new" ? "new" : target.id, merge: merge.map(m => m.id) }); }
-  catch (ex) { dlResult("Download this area", `<div class="dl-msg err">${esc(ex.message)}</div>`); return; }
+  catch (ex) { dlResult(update ? `Update ${targetName}` : "Download this area", `<div class="dl-msg err">${esc(ex.message)}</div>`); return; }
+  if (update) LS.set("checked-" + (target.kind === "open" ? info.id : target.id), String(Date.now()));
+  if (update && !est.stale) {
+    dlResult("Up to date", `<div class="dl-msg ok">${esc(targetName)} has the latest data, from ${fmtDate(est.timestamp).slice(0, 10)}.</div>`);
+    return;
+  }
   const left = await storageLeft();
   let h = `<dl class="dl-grid"><dt>Tiles</dt><dd>${est.tiles.toLocaleString()}</dd>` +
           `<dt>Download size</dt><dd>${fmtBytes(est.bytes)}</dd>` +
@@ -134,7 +141,7 @@ async function loadArea(bbox, forced = null, opts = {}) {
           (target.kind !== "new" ? `<dt>Area size after</dt><dd>${fmtBytes(est.total)}</dd>` : "") +
           (left != null ? `<dt>Storage left after</dt><dd>${fmtBytes(Math.max(left - est.bytes, 0))}</dd>` : "") +
           `<dt>Data from</dt><dd title="Revision ${esc(est.revision)}">${fmtDate(est.timestamp)}</dd></dl>` +
-          '<p class="muted">Data may reach a little beyond the dashed box.</p>';
+          (update ? "" : '<p class="muted">Data may reach a little beyond the dashed box.</p>');
   if (est.stale) h += `<div class="dl-msg">Newer data from ${fmtDate(est.timestamp).slice(0, 10)}. All of ${esc(targetName)} is downloaded again.</div>`;
   else if (!est.tiles && !est.merge.length) h += '<div class="dl-msg ok">Already saved.</div>';
   if (est.merge.length) {
@@ -152,8 +159,8 @@ async function loadArea(bbox, forced = null, opts = {}) {
   // the other choices, if the guess was wrong
   // Over the limit, adding to an area only makes it bigger: the one choice left is a new area, if the view alone fits
   const alts = [];
-  if (!tooBig && target.kind !== "open" && info?.canLoad && info.source.url === url) alts.push([`Add to ${info.name} instead`, { kind: "open" }]);
-  if (target.kind !== "new" && (!tooBig || est.bytes <= est.limit)) alts.push(["New saved area instead", { kind: "new" }]);
+  if (!update && !tooBig && target.kind !== "open" && info?.canLoad && info.source.url === url) alts.push([`Add to ${info.name} instead`, { kind: "open" }]);
+  if (!update && target.kind !== "new" && (!tooBig || est.bytes <= est.limit)) alts.push(["New saved area instead", { kind: "new" }]);
   body.innerHTML = (lead ? `<p>${esc(lead)}</p>` : "") + h;
   if (alts.length) { const row = document.createElement("div"); row.className = "row"; row.style.marginTop = "10px"; for (const [label, t] of alts) row.appendChild(button(label, () => loadArea(bbox, t, opts))); body.appendChild(row); }
   if (!est.tiles && !est.stale && !est.merge.length && target.kind === "other") {   // another saved area has it all: just open that one
@@ -205,6 +212,14 @@ async function startDownload(bbox, url, target = { kind: "open" }, merge = [], u
 }
 
 // ---- saved areas: list, open, export, import, delete, storage
+const DAY_MS = 864e5;
+/** Whether Update is shown as the main button: the area's data is a day old and Update hasn't checked for a day
+ *  (as the server page's Map data, libraries.js updateDue). Nothing is asked of the bundle until Update is clicked. */
+function updateDue(f) {
+  if (Date.now() < Number(LS.get("checked-" + f.id, "0")) + DAY_MS) return false;
+  const t = Date.parse(f.timestamp || "");
+  return !isFinite(t) || Date.now() >= t + DAY_MS;
+}
 const dataov = document.getElementById("dataov");
 document.getElementById("databtn").onclick = () => openData();
 document.getElementById("dt-close").onclick = () => { dataov.hidden = true; };
@@ -247,6 +262,7 @@ async function openData() {
            `<td class="num">${fmtBytes(f.bytes)}</td>` +
            `<td><div class="acts">` +
            (open ? "" : `<button data-open="${esc(f.id)}">Open</button>`) +
+           (f.source.kind === "url" && f.boxes?.length ? `<button data-upd="${esc(f.id)}"${updateDue(f) ? ' class="primary"' : ""} title="Check for newer data and download it">Update</button>` : "") +
            `<button data-ren="${esc(f.id)}">Rename</button>` +
            `<button data-exp="${esc(f.id)}">Export</button>` +
            `<button class="danger" data-del="${esc(f.id)}">Delete…</button></div></td></tr>`;
@@ -255,6 +271,11 @@ async function openData() {
   }
   const byId = (id) => d.libraries.find(x => x.id === id);
   t.querySelectorAll("[data-open]").forEach(b => b.onclick = async () => { dataov.hidden = true; await openLibrary(b.dataset.open, byId(b.dataset.open).name); });
+  t.querySelectorAll("[data-upd]").forEach(b => b.onclick = () => {
+    const f = byId(b.dataset.upd), [w, s, e, n] = f.boxes[0];          // an area's own box adds no tiles
+    dataov.hidden = true;
+    loadArea([s, w, n, e], { kind: f.id === d.current ? "open" : "other", id: f.id, name: f.name, url: f.source.url }, { update: true });
+  });
   t.querySelectorAll("[data-ren]").forEach(b => b.onclick = async () => {
     const f = byId(b.dataset.ren);
     const name = prompt("New name for " + f.name, f.name);

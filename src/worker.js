@@ -205,6 +205,10 @@ const MAX_AREA_BYTES = 300e6;
 // The largest result the page takes: its text, the elements and the map's copy come to about 9 times this.
 const MAX_RESULT_BYTES = 100e6;
 const SUGGEST_LIMIT = 10;
+const PLACE_FIND_LIMIT = 8;       // the map's place search: places listed for one name
+// what the place search says an object is when it isn't a place: its first main tag of these
+const KIND_KEYS = ['amenity', 'shop', 'tourism', 'railway', 'public_transport', 'aeroway', 'leisure', 'historic', 'natural',
+  'highway', 'building', 'landuse', 'waterway', 'man_made', 'office', 'craft'];
 /** Features per key (key = null) or per value of one key, over all tiles of a store: tag tables are shared, so
  *  each table is counted once with the number of features that use it. */
 function countTags(store, key) {
@@ -407,6 +411,29 @@ const COMMANDS = {
    * `prefix`, most common first, with roughly how many features have them (a feature spread over several tiles
    * counts once per tile). Counted once per key and kept until the area changes.
    */
+  /**
+   * For the map's place search: the objects a geocode shortcut would pick from for `text` (Geocoder.qualified), best
+   * first, as { name, kind, bbox: [s, w, n, e], regions }; kind is the place, "admin_level N", "boundary", a main tag
+   * (KIND_KEYS) or the type; regions the administrative areas holding it, largest first (Geocoder.regions).
+   */
+  placeFind({ text, limit = PLACE_FIND_LIMIT }) {
+    if (!cur) throw new Error('No saved area open.');
+    const e = cur.engine;
+    e.sync();
+    const geo = new Geocoder(e), [, cands] = geo.qualified(text);
+    const out = [];
+    for (const r of cands.slice(0, limit)) {
+      const b = e.wsen(r);
+      if (!b) continue;
+      const level = e.tag(r, 'admin_level'), boundary = e.tag(r, 'boundary'), place = e.tag(r, 'place');
+      const main = KIND_KEYS.find(k => e.tag(r, k) !== undefined);
+      const kind = place ?? (boundary === 'administrative' && level ? `admin_level ${level}` : boundary ? 'boundary'
+        : main ? `${main}=${e.tag(r, main)}` : e.typeName(r));
+      out.push({ name: e.tag(r, 'name') ?? text, kind, bbox: [b[1], b[0], b[3], b[2]], regions: geo.regions(r) });
+    }
+    return out;
+  },
+
   tagSuggest({ key = null, prefix = '', limit = SUGGEST_LIMIT }) {
     if (!cur) return [];
     cur.tagCounts ??= new Map();
@@ -422,7 +449,7 @@ const COMMANDS = {
     const t0 = performance.now();
     const geoNotes = [];
     cur.engine.sync();
-    const geo = new Geocoder(cur.engine);
+    const geo = new Geocoder(cur.engine, { areaName: cur.meta.name });
     const geocoder = (kind, text) => geo.shortcut(kind, text, geoNotes);
     const expanded = expand(query, { bbox, center, geocoder });
     const res = cur.engine.run(expanded, geoNotes);

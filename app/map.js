@@ -48,6 +48,7 @@ const rmap = new ResultMap(mapEl, {
   onAreaClick: (id, name) => { if (!running && dl.ov.hidden) openLibrary(id, name); },
   // a query's front matter style replaces the basemap: no menu while it does (the saved choice stays for later)
   onStyleSource: (fromQuery) => { document.getElementById("basemap").hidden = fromQuery; },
+  placeSearch: { find: (name) => call("placeFind", { text: name }), where: "in the saved area" },
 });
 {
   const bm = document.getElementById("basemap");

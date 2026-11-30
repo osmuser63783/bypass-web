@@ -52,8 +52,9 @@ function level(tg) {
 }
 
 export class Geocoder {
-  constructor(engine) {
-    this.e = engine; this.cache = new Map();
+  /** `areaName`: the open saved area's, for the message when a name isn't in it. */
+  constructor(engine, { areaName = null } = {}) {
+    this.e = engine; this.cache = new Map(); this.areaName = areaName;
     this.linked = new Map();          // boundary -> the place node it stands for
     this.boundaryOf = new Map();      // place node -> its boundary
     this.labelOf = new Map();         // place node -> another boundary that has it as label (an electoral ward)
@@ -205,11 +206,11 @@ export class Geocoder {
     return [...cands].sort((a, b) => cmp(keys.get(a), keys.get(b)));
   }
 
-  /** The administrative areas around a place node (canonical refs). */
+  /** The administrative areas around a feature's point (canonical refs; for an area, it may be among them). */
   holders(node) {
     let out = this.holderCache.get(node);
     if (out !== undefined) return out;
-    const e = this.e, [x, y] = e.point(node);
+    const e = this.e, [x, y] = this.point(node);
     out = new Set();
     e.store.index();
     for (const t of e.store.slots) {
@@ -225,6 +226,18 @@ export class Geocoder {
     }
     this.holderCache.set(node, out);
     return out;
+  }
+
+  /** Names of the administrative areas holding a feature, largest first; for an area, only those whose bounds hold
+   *  its bounds (its point may lie in a ward of its own). For the map's place search (turbo.py _regions). */
+  regions(r) {
+    const b = this.e.box(r);
+    const holds = (a) => {
+      const o = this.e.box(a);
+      return !b || (o.minX <= b.minX && o.minY <= b.minY && o.maxX >= b.maxX && o.maxY >= b.maxY);
+    };
+    return [...this.holders(r)].filter(a => a !== r && holds(a) && this.e.tag(a, 'name') !== undefined)
+      .sort((a, b) => adminLevel(this.tagsOf(a)) - adminLevel(this.tagsOf(b))).map(a => this.e.tag(a, 'name'));
   }
 
   /** The administrative area for a place node no boundary links to (turbo.py _area_of): one holding it with the
@@ -309,7 +322,7 @@ export class Geocoder {
   shortcut(kind, instr, notes) {
     const e = this.e;
     const f = this.best(instr, kind === 'geocodeArea');
-    if (f === null) throw new Unsupported(`{{${kind}:${instr}}}: no object named “${instr}” in the saved area`);
+    if (f === null) throw new Unsupported(`{{${kind}:${instr}}}: no object named “${instr}” in ${this.areaName ? `${this.areaName}, the open saved area` : 'the saved area'}`);
     const typ = TYPE[e.typeOf(f)], id = e.idOf(f), name = e.tag(f, 'name');
     notes.push(`{{${kind}:${instr}}} is ${typ} ${id}${name ? ` (${name})` : ''}, found in the saved area.`);
     if (kind === 'geocodeId') return `${typ}(${id})`;
