@@ -2,7 +2,8 @@
 // Bypass Web, app/areas.js: Saved areas: the progress dialogue, opening an area, Load this area (target, estimate, download), and the Saved areas dialogue.
 // An ES module, loaded through app/main.js; it imports what it uses from the other modules and ui-map.js.
 import { button, call, DEFAULT_SOURCE, esc, fmtBytes, fmtDate, LS, setStatus, shownUrl, srcLabel, withClient, worker } from "./core.js";
-import { coverageBounds, info, refreshOtherAreas, rmap, showInfo } from "./map.js";
+import { coverageBounds, info, rmap, showInfo } from "./map.js";
+import { refreshOtherAreas } from "./other-areas.js";
 import { lastView, noteView, run, runBtn } from "./run.js";
 import { takeRunOnOpen } from "./share.js";
 import { areasToMerge, nearView } from "./near.js";

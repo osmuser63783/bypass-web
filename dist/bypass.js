@@ -55,7 +55,10 @@ function cpCompare(a, b) {
   return a.length < b.length ? -1 : a.length > b.length ? 1 : 0;
 }
 
-return { cpCompare };
+/** A text as a regular expression that matches it alone. */
+const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+return { cpCompare, escapeRegex };
 })();
 // ---- bundle.js
 __m["bundle.js"] = (() => {
@@ -3721,6 +3724,7 @@ __m["parse.js"] = (() => {
 const { Unsupported } = __m["errors.js"];
 const { BELOW_32, NUMBER, checkOperands, decodeEscapes, parseExpr, strtod } = __m["expr.js"];
 
+/** The query's tokens: { t: 'p' | 'str' | 'num' | 'id', v, at, end }, comments and blanks left out. */
 function tokenize(src) {
   const toks = [];
   const re = /\s+|\/\/[^\n]*|"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|(-?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)|([A-Za-z_][A-Za-z0-9_]*)|(->|::|!=|!~|==|<=|>=|&&|\|\||~|=|[()\[\];,.:!<>{}+\-*\/%?|&^])/y;
@@ -3914,9 +3918,10 @@ function parseSettings(src) {
       i += m[0].length;
     }
   };
+  const thrownAt = (e, at) => Object.assign(e, { at });      // where it is, for the editor
   const expectChar = (c) => {
     skip();
-    if (src[i] !== c) throw new SyntaxError(`parse error: '${c}' expected - '${src.slice(i).match(FOUND)?.[0] ?? ''}' found.`);
+    if (src[i] !== c) throw thrownAt(new SyntaxError(`parse error: '${c}' expected - '${src.slice(i).match(FOUND)?.[0] ?? ''}' found.`), i);
     i++;
   };
   skip();
@@ -3925,11 +3930,11 @@ function parseSettings(src) {
     i++; skip();
     const m = /^[A-Za-z_][A-Za-z0-9_]*/.exec(src.slice(i));
     if (!m) throw new SyntaxError('expected a setting name');
-    const name = m[0];
+    const name = m[0], nameAt = i;
     i += name.length;
     expectChar(':');
-    if (name in UNSUPPORTED_SETTINGS) throw new Unsupported(`[${name}:…]: ${UNSUPPORTED_SETTINGS[name]}`);
-    if (!['out', 'timeout', 'maxsize', 'bbox'].includes(name)) throw new SyntaxError(`static error: Unknown attribute "${name}" in element "osm-script".`);
+    if (name in UNSUPPORTED_SETTINGS) throw thrownAt(new Unsupported(`[${name}:…]: ${UNSUPPORTED_SETTINGS[name]}`), nameAt);
+    if (!['out', 'timeout', 'maxsize', 'bbox'].includes(name)) throw thrownAt(new SyntaxError(`static error: Unknown attribute "${name}" in element "osm-script".`), nameAt);
     if (name === 'bbox') {
       const j = settingEnd(src, i);
       const vals = src.slice(i, j).split(',').map(v => Number(v.trim()));
@@ -4019,12 +4024,17 @@ function parse(src) {
   let i = 0;
   let depth = 0;                       // Overpass's nesting depth (MAX_DEPTH)
   let lineAt = [0, 1];                 // (position, its line) of the last statement, for statement()
+  let seq = 0;                         // statements in the order they start (seq), the same after Turbo shortcuts
+  /** Where something is in `src`, set on statements and filters (not enumerable, as `line`): the editor's spans. */
+  const span = (x, at, end) => Object.defineProperties(x, { at: { value: at }, end: { value: end } });
+  /** A statement's `;` (or a block's end), then its span from `at` to there. */
+  const endWithSpan = (st) => { endStatement(st); span(st, st.at, rest + toks[i - 1].end); };
   const peek = (k = 0) => toks[i + k];
   const isP = (v, k = 0) => peek(k)?.t === 'p' && peek(k).v === v;
   const isId = (v, k = 0) => peek(k)?.t === 'id' && peek(k).v === v;
   const found = () => { const t = peek() ?? toks.at(-1); return t ? body.slice(t.at, t.end) : ''; };
   const expect = (v) => { if (!isP(v)) throw new SyntaxError(`parse error: '${v}' expected - '${found()}' found.`); i++; };
-  const word = () => { const t = toks[i++]; if (!t || t.t === 'p') throw new SyntaxError(`expected a value near token ${i}`); return t.v; };
+  const word = () => { const t = toks[i]; if (!t || t.t === 'p') throw new SyntaxError(`expected a value near token ${i + 1}`); i++; return t.v; };
   const num = () => {
     const neg = isP('-') ? (i++, -1) : 1;
     if (isP('.') && peek(1)?.t === 'num' && peek(1).at === peek().end && /^\d/.test(peek(1).v)) { i++; return neg * Number('.' + word()); }
@@ -4067,7 +4077,7 @@ function parse(src) {
     const out = [];
     while (i < toks.length && !isP(')') && !isP('}')) {
       const st = statement();
-      endStatement(st);
+      endWithSpan(st);
       out.push(st);
     }
     return out;
@@ -4082,7 +4092,7 @@ function parse(src) {
     while (!isP(close)) {
       if (!peek()) { depth -= levels; return out; }
       const st = statement();
-      endStatement(st);
+      endWithSpan(st);
       out.push(st);
     }
     depth -= levels;
@@ -4222,8 +4232,9 @@ function parse(src) {
     let line = lineAt[1];
     for (let j = src.indexOf('\n', lineAt[0]); j !== -1 && j < at; j = src.indexOf('\n', j + 1)) line++;
     lineAt = [at, line];
+    const n = seq++;                               // before its body: a block counts before its statements
     const st = statementBody();
-    Object.defineProperty(st, 'line', { value: line, enumerable: false });
+    Object.defineProperties(st, { line: { value: line }, seq: { value: n }, at: { value: at, configurable: true } });
     return st;
   }
   function statementBody() {
@@ -4273,7 +4284,7 @@ function parse(src) {
       depth += 2;
       const st = statement();
       depth -= 2;
-      endStatement(st);
+      endWithSpan(st);
       items.push({ sign, st });
       sign = '+';
     }
@@ -4393,9 +4404,11 @@ function parse(src) {
     }
     const q = { kind: 'query', types, typeName: type, filters: [], inputs: [] };
     while (isP('[') || isP('(') || isP('.')) {
+      const before = q.filters.length, at = rest + peek().at;
       if (isP('.')) { i++; q.inputs.push(setName()); }
       else if (isP('[')) tagFilter(q);
       else parenFilter(q);
+      for (const f of q.filters.slice(before)) span(f, at, rest + toks[i - 1].end);
     }
     if (type === 'derived' && q.filters.some(f => f.kind === 'ids')) {
       throw new SyntaxError('static error: For the attribute "type" of the element "id-query" the only allowed values are "node", "way", "relation", or "area".');
@@ -4612,12 +4625,334 @@ function parse(src) {
     q.filters.push({ kind: 'waycount', wc: w, set, lo, hi });
   }
 
-  const prog = statements();
-  if (i < toks.length) throw new SyntaxError(`unexpected '${peek().v}' near token ${i}`);
+  let prog;
+  try {
+    prog = statements();
+    if (i < toks.length) throw new SyntaxError(`unexpected '${peek().v}' near token ${i}`);
+  } catch (e) {                        // where it went wrong, for the editor: the token the parser was at
+    if (e && typeof e === 'object' && e.at === undefined) e.at = rest + (toks[i]?.at ?? body.length);   // past the end: there
+    throw e;
+  }
   return { settings, statements: prog };
 }
 
-return { parse };
+return { tokenize, parse };
+})();
+// ---- outline.js
+__m["outline.js"] = (() => {
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// The query's outline for the editor: where each statement and filter is, where set names are read and written,
+// and where a syntax error is, all as offsets in the editor's own text. Parsed by the engine's parser (parse.js),
+// so the editor and the engine never disagree on what the query is.
+//
+// The editor's text still has its YAML front matter and Turbo shortcuts. Both are swapped for stand-ins of the same
+// length before parsing (front matter: blanks; `{{bbox}}`: `0,0,0,0 `; `{{geocodeArea:…}}`: `area(3600000001)`
+// padded), so every offset is already the editor's; the real expansion (turbo.js) changes lengths. A statement's
+// `seq` (its number in the order statements start) is the same after the real expansion: it links a statement here
+// to the worker's kept sets.
+
+const { parse, tokenize } = __m["parse.js"];
+
+const FRONT_MATTER = /^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;     // as ui-map.js splitFrontMatter
+const SHORTCUT = /\{\{([A-Za-z0-9_]+)(?:(=)([\s\S]*?)|:([\s\S]*?))?\}\}/g;
+// What each shortcut stands for, as far as parsing goes (the values don't matter, the shape does)
+const STAND_INS = {
+  bbox: '0,0,0,0', wsen: '0,0,0,0', geocodeBbox: '0,0,0,0', nominatimBbox: '0,0,0,0',
+  center: '0,0', geocodeCoords: '0,0', nominatimCoords: '0,0',
+  geocodeArea: 'area(3600000001)', nominatimArea: 'area(3600000001)',
+  geocodeId: 'relation(1)', nominatimId: 'relation(1)',
+};
+// Turbo adds the `;` after these: at the shortcut's last character, so the statement's span ends with the shortcut
+const ENDS_STATEMENT = new Set(['nominatimArea', 'nominatimId']);
+// A query's type before `.set(`: `way.a(around…)` reads .a (not a call of a(…) on a set named way)
+const QUERY_TYPES = new Set(['node', 'way', 'relation', 'rel', 'nwr', 'nw', 'wr', 'nr', 'area', 'derived']);
+// What a set's name follows: a query's type or a loop, and the filters that take a set
+const TAKES_SET = new Set([...QUERY_TYPES, 'foreach', 'for', 'complete']);
+const FILTERS = new Set(['around', 'r', 'w', 'bn', 'bw', 'br', 'pivot', 'way_cnt', 'way_link']);
+
+/** `text` with everything but newlines blanked, so lines and offsets stay. */
+const blank = (text) => text.replace(/[^\n]/g, ' ');
+
+/** `rep` in the place of `original`, padded with blanks to its length (then `last`, if given); a blank stand-in
+ *  when it doesn't fit. */
+function sameLength(original, rep, last = '') {
+  if (rep.length + last.length > original.length || /\n/.test(original.slice(0, rep.length))) return blank(original);
+  return rep + blank(original.slice(rep.length, original.length - last.length)) + last;
+}
+
+/** The text the parser sees: front matter and shortcuts swapped for stand-ins of the same length. */
+function standIns(text) {
+  const fm = FRONT_MATTER.exec(text);
+  let out = fm ? blank(fm[0]) + text.slice(fm[0].length) : text;
+  const constants = new Map();
+  out = out.replace(SHORTCUT, (m, name, isConstant, value) => {
+    if (isConstant) { constants.set(name, value); return blank(m); }
+    if (constants.has(name)) return sameLength(m, constants.get(name));
+    if (Object.hasOwn(STAND_INS, name)) return sameLength(m, STAND_INS[name], ENDS_STATEMENT.has(name) ? ';' : '');
+    if (name === 'date') return sameLength(m, 'x'.repeat(m.length));       // inside quotes: a string of the same length
+    return blank(m);                                                     // Turbo-only ({{style:…}}, {{data:…}}): nothing
+  });
+  return out;
+}
+
+/** A statement's own statements, in source order. */
+function children(st) {
+  if (st.kind === 'union') return st.items.map(x => x.st);
+  if (st.kind === 'if') return [...st.then, ...st.orelse];
+  return st.body ?? [];
+}
+
+/**
+ * { statements: [{ seq, kind, at, end, line, depth, parent, into, from, st }], settings (as parsed: out, bbox, …),
+ *   refs: [{ name, at, end, write }], error: { message, at } | null, text }. Statements are listed in source order, nested ones after their block (parent:
+ * the block's seq); `st` is the parsed statement. With an error, statements are empty but refs are still found.
+ */
+function outline(text) {
+  const src = standIns(text);
+  const statements = [];
+  let error = null, settings = {};
+  try {
+    const walk = (sts, depth, parent) => {
+      for (const st of sts) {
+        statements.push({ seq: st.seq, kind: st.kind, at: st.at, end: st.end, line: st.line, depth, parent,
+                          into: st.into ?? null, from: st.from ?? null, st });
+        walk(children(st), depth + 1, st.seq);
+      }
+    };
+    const parsed = parse(src);
+    settings = parsed.settings;
+    walk(parsed.statements, 0, null);
+  } catch (e) {
+    error = { message: e.message, at: Number.isFinite(e.at) ? e.at : 0 };
+  }
+  return { statements, settings, refs: setRefs(src), error, text: src };
+}
+
+/**
+ * Where set names are, from the tokens (so a query that doesn't parse yet still has them): `.name` reads a set,
+ * `->.name` writes one, and `name.f(…)` in an expression reads it (but `way.name(…)` is a query, and
+ * `foreach.name (…)` a loop, reading .name).
+ */
+function setRefs(src) {
+  let toks;
+  try { toks = tokenize(src); } catch { return []; }
+  const refs = [];
+  for (let k = 0; k < toks.length; k++) {
+    const dot = toks[k], next = toks[k + 1], prev = toks[k - 1];
+    if (dot.t !== 'p' || dot.v !== '.' || next?.t !== 'id' || next.at !== dot.end) continue;
+    const before = prev?.t === 'id' && prev.end === dot.at && !TAKES_SET.has(prev.v) && toks[k - 2]?.v !== '.' ? prev : null;
+    const called = toks[k + 2]?.t === 'p' && toks[k + 2].v === '(';
+    if (before && (called || next.v === 'val' || !FILTERS.has(before.v))) {      // name.f(…), name.val: the name before is the set
+      refs.push({ name: before.v, at: before.at, end: before.end, write: false });
+      continue;
+    }
+    refs.push({ name: next.v, at: dot.at, end: next.end, write: prev?.t === 'p' && prev.v === '->' });
+  }
+  return refs;
+}
+
+/** The innermost statement of an outline whose span holds `pos`, or null. */
+function statementAt(o, pos) {
+  let best = null;
+  for (const s of o.statements) if (s.at <= pos && pos < s.end && (!best || s.depth > best.depth)) best = s;
+  return best;
+}
+
+return { standIns, outline, setRefs, statementAt };
+})();
+// ---- flow.js
+__m["flow.js"] = (() => {
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Statements whose result nothing uses, for the editor. A query reads `_` only when told to, so a statement that
+// doesn't read `_` throws away what the one before put there:
+//   area[name="West Princes Street Gardens"];
+//   nwr[amenity=bench](area);              <- unused: line 4 replaces _ before anything reads it
+//   node[amenity](poly:"…");
+//   out center;
+// and the area on line 2 is then unused too: only the unused line 3 reads it. From the parse alone (no data), so it
+// shows while the query is written.
+//
+// A backward pass over the top-level statements, keeping the set names something later reads (an `out` reads its
+// set). Blocks (foreach, for, complete, if) may run any number of times: they count as reading `_` and every set
+// named inside them, replace nothing, and nothing in them is flagged. A query with no `out` prints nothing; it gets
+// missingOut's offer instead of flags on every statement.
+//
+// Inside a union each item writes `_` (or its `->.x`) and the next item reads that, as at the top level (Overpass
+// union.cc runs the items one after another in the same sets); the union writes its own result when it ends.
+
+const BLOCKS = new Set(['foreach', 'for', 'complete', 'if']);
+
+/**
+ * The unused results of an outline (outline.js): [{ line, at, end, name, statement, reason, by, text, fix }],
+ * `at`/`end` the span to mark: the statement, or (`statement` false) `.name` in `->.name` for a set a union item
+ * writes that nothing reads. `fix`: see unionFixes. `reason`: 'replaced'
+ * (statement `by` writes the set before anything reads it), 'onlyUnused' (only the unused statement `by` reads it)
+ * or 'never' (nothing after it reads it).
+ */
+function unusedResults(o) {
+  if (o.error || !o.statements.some(s => s.kind === 'out')) return [];
+  const top = o.statements.filter(s => s.depth === 0).map(s => s.st);
+  const readsOf = (st) => {
+    const names = new Set(o.refs.filter(r => !r.write && r.at >= st.at && r.at < st.end).map(r => r.name));
+    if (st.from) names.add(st.from);
+    if (st.kind === 'query') {
+      for (const n of st.inputs) names.add(n);
+      for (const f of st.filters) if (f.set) names.add(f.set);
+    }
+    if (BLOCKS.has(st.kind) || st.kind === 'union') names.add('_');       // a nested block or union: as a block
+    return names;
+  };
+  const writesOf = (st) => (st.kind === 'out' || BLOCKS.has(st.kind) ? []
+    : st.kind === 'union' ? [st.into ?? '_', ...st.items.map(x => x.st.into ?? '_')] : [st.into ?? '_']);
+  const live = new Set();                // names a later statement reads
+  const unusedReader = new Map();        // name -> line of the unused statement that reads it (when only such do)
+  const found = [];
+  const reads = (names) => { for (const n of names) { live.add(n); unusedReader.delete(n); } };
+  const kill = (names) => { for (const n of names) { live.delete(n); unusedReader.delete(n); } };
+  const why = (k, name) => {
+    if (unusedReader.has(name)) return { reason: 'onlyUnused', by: unusedReader.get(name) };
+    const next = top.slice(k + 1).find(st => writesOf(st).includes(name));
+    return next ? { reason: 'replaced', by: next.line } : { reason: 'never', by: null };
+  };
+  const unused = (k, st, name, ref = null) => {
+    const w = why(k, name);
+    found.push({ line: st.line, at: ref?.at ?? st.at, end: ref?.end ?? st.end, name, statement: !ref, ...w, text: describe(name, w) });
+  };
+
+  for (let k = top.length - 1; k >= 0; k--) {
+    const st = top[k];
+    if (st.kind === 'out' || BLOCKS.has(st.kind)) { reads(readsOf(st)); continue; }
+    const writes = writesOf(st), name = st.into ?? '_';
+    if (!writes.some(n => live.has(n))) {                   // nothing later reads what it writes
+      unused(k, st, name);
+      const own = readsOf(st);
+      kill(writes);
+      for (const n of own) if (!live.has(n)) unusedReader.set(n, st.line);
+      continue;
+    }
+    if (st.kind !== 'union') { kill(writes); reads(readsOf(st)); continue; }
+    // a union in use: a set an item writes by name that nothing reads (a later item, or after); then what the
+    // items read from before it
+    st.items.forEach(({ st: item }, j) => {
+      const n = item.into;
+      const laterItem = st.items.slice(j + 1).some(x => readsOf(x.st).has(n));
+      if (n && n !== '_' && n !== name && !live.has(n) && !laterItem) {
+        const ref = o.refs.find(r => r.write && r.name === n && r.at >= item.at && r.at < item.end);
+        if (ref) unused(k, item, n, ref);
+      }
+    });
+    const outer = new Set(), written = new Set();
+    for (const { st: item } of st.items) {
+      for (const n of readsOf(item)) if (!written.has(n)) outer.add(n);
+      written.add(item.into ?? '_');
+    }
+    kill(writes);
+    reads(outer);
+  }
+  found.reverse();
+  unionFixes(top, found, readsOf);
+  return found;
+}
+
+/**
+ * The commonest cause: queries in a row meant to add up (`node[…]; way[…]; relation[…]; out;`), each replacing `_`
+ * before the next. When none after the first reads `_` and the last is used, a union keeps them all (its first item
+ * still reads `_` as before): the first of them gets `fix` { from, to, lines: [first, last] }, the span to wrap in
+ * `( … );`.
+ */
+function unionFixes(top, found, readsOf) {
+  const at = new Map(found.filter(u => u.statement).map(u => [u.at, u]));
+  for (let k = 0; k < top.length; k++) {
+    let j = k;
+    while (j + 1 < top.length && at.get(top[j].at)?.reason === 'replaced' && at.get(top[j].at).name === '_' &&
+           at.get(top[j].at).by === top[j + 1].line && !readsOf(top[j + 1]).has('_')) j++;
+    if (j === k || at.has(top[j].at)) continue;
+    at.get(top[k].at).fix = { from: top[k].at, to: top[j].end, lines: [top[k].line, top[j].line] };
+    k = j;
+  }
+}
+
+/** A set as it is written in a query: `_`, `.name`. */
+const setName = (name) => (name === '_' ? '_' : '.' + name);
+
+/** The sentence for an unused result. */
+function describe(name, { reason, by }) {
+  if (reason === 'replaced') return `Line ${by} replaces ${setName(name)} before anything reads it.`;
+  if (reason === 'onlyUnused') return `Only line ${by} reads this, and line ${by} is unused.`;
+  return name === '_' ? 'Nothing after this reads _ or prints it.' : `Nothing reads ${setName(name)}.`;
+}
+
+/** The `out` to add when the query has none (it runs and prints nothing), { from, insert }: after its last top-level
+ *  statement, printing the set that one wrote, with geometry so every result can be drawn. Else null. */
+function missingOut(o) {
+  if (o.error || !o.statements.length || o.statements.some(s => s.kind === 'out')) return null;
+  const last = o.statements.filter(s => s.depth === 0).at(-1), set = BLOCKS.has(last.kind) ? null : last.into;
+  return { from: last.end, insert: `\n${set && set !== '_' ? `.${set} ` : ''}out geom;` };
+}
+
+/**
+ * Where each statement's input comes from, from the parse alone: Map seq -> [{ name, at, end, from }], one entry per
+ * set the statement reads, `at`/`end` where it reads it (`.a`, `(area)`, `(around:…)`, or the first word of `out`,
+ * `>`, `foreach`, … that read `_` without naming it), `from` the statement that last wrote that set before it
+ * ({ seq, line, at, end, kind, inLoop }) or null when nothing did (the set is empty there). A read is resolved as
+ * Overpass runs it: inside a union each item reads what the item before wrote; after a union, its result; inside
+ * foreach and for, `_` (or the loop's set) is one element of the input at a time (`inLoop`); after a block,
+ * a set written inside it comes from the block as a whole.
+ */
+function inputsOf(o) {
+  const inputs = new Map();
+  if (o.error) return inputs;
+  const writer = (st) => ({ seq: st.seq, line: st.line, at: st.at, end: st.end, kind: st.kind });
+  const walk = (sts, env) => {
+    for (const st of sts) {
+      inputs.set(st.seq, readSpans(o, st).map(r => ({ ...r, from: env.get(r.name) ?? null })));
+      if (st.kind === 'union') {
+        for (const { st: item } of st.items) walk([item], env);          // each item writes `_` for the next
+        env.set(st.into ?? '_', writer(st));
+      } else if (BLOCKS.has(st.kind)) {
+        const inner = new Map(env);
+        if (st.kind !== 'if') inner.set(st.into ?? '_', { ...writer(st), inLoop: true });
+        const bodies = st.kind === 'if' ? [st.then, st.orelse] : [st.body];
+        const after = [];
+        for (const body of bodies) { const e = new Map(inner); walk(body, e); after.push(e); }
+        for (const e of after) for (const [n, w] of e) if (env.get(n) !== w) env.set(n, writer(st));
+        if (st.kind === 'complete') env.set(st.into ?? '_', writer(st));
+      } else if (st.kind !== 'out') env.set(st.into ?? '_', writer(st));
+    }
+  };
+  walk(o.statements.filter(s => s.depth === 0).map(s => s.st), new Map());
+  return inputs;
+}
+
+/** The reads ([{ name, at, end }]) of sets that are always empty there: nothing before writes them. In a loop's body
+ *  only sets nothing in the query writes count: a later round may read what an earlier one wrote further down. */
+function emptyInputs(o) {
+  const written = new Set(o.refs.filter(r => r.write).map(r => r.name)), bySeq = new Map(o.statements.map(s => [s.seq, s]));
+  const looped = (s) => !!s && (['foreach', 'for', 'complete'].includes(bySeq.get(s.parent)?.kind) || looped(bySeq.get(s.parent)));
+  return [...inputsOf(o)].flatMap(([seq, reads]) => reads.filter(r => !r.from && (!looped(bySeq.get(seq)) || (r.name !== '_' && !written.has(r.name)))));
+}
+
+const HEAD_WORD = /^(?:[A-Za-z_]+|[<>]{1,2})/;
+// Statements that read `from` (default `_`); make reads `_` only through aggregates, so it isn't marked
+const READS_FROM = new Set(['copy', 'recurse', 'out', 'is_in', 'map_to_area', 'local', 'complete', 'foreach', 'for', 'make']);
+
+/** The sets a statement reads itself (not its items' or body's): its `.name` references, and `_` read without a
+ *  name, at the filter or first word that reads it. */
+function readSpans(o, st) {
+  const inner = (st.kind === 'union' ? st.items.map(x => x.st) : st.kind === 'if' ? [...st.then, ...st.orelse] : st.body ?? []);
+  const own = (at) => at >= st.at && at < st.end && !inner.some(c => at >= c.at && at < c.end);
+  const reads = o.refs.filter(r => !r.write && own(r.at)).map(r => ({ name: r.name, at: r.at, end: r.end }));
+  const named = (at, end) => reads.some(r => r.at >= at && r.end <= end);
+  if (st.kind === 'query') {
+    for (const f of st.filters) if (f.set === '_' && Number.isFinite(f.at) && !named(f.at, f.end)) reads.push({ name: '_', at: f.at, end: f.end });
+  } else if (READS_FROM.has(st.kind) && st.from === '_' && st.kind !== 'make' && !reads.some(r => r.name === '_' && r.at < (st.body?.[0]?.at ?? st.end))) {
+    const head = HEAD_WORD.exec(o.text.slice(st.at));
+    if (head) reads.push({ name: '_', at: st.at, end: st.at + head[0].length });
+  }
+  return reads.sort((a, b) => a.at - b.at);
+}
+
+return { unusedResults, setName, missingOut, inputsOf, emptyInputs };
 })();
 // ---- engine-base.js
 __m["engine-base.js"] = (() => {
@@ -6125,13 +6460,27 @@ const { OutputMethods } = __m["engine-output.js"];
 // Overpass's statement names (each statement's get_name()), which its runtime errors quote (engine.py)
 const STATEMENT_NAMES = { query: 'query', union: 'union', recurse: 'recurse', copy: 'item', foreach: 'foreach', for: 'for',
   if: 'if', complete: 'complete', is_in: 'coord-query', map_to_area: 'map-to-area', out: 'print', local: 'localize' };
+// The statements whose result set the page can show after a run: those that write `into`. foreach and for keep what
+// their body read in the last round instead; `if` writes nothing itself.
+const KEPT_KINDS = new Set(['query', 'union', 'copy', 'recurse', 'is_in', 'map_to_area', 'make', 'local', 'complete']);
+// How the page prints a kept set: as `out body geom`, so the map can draw it
+const KEPT_OUT = { kind: 'out', verbosity: 'body', geom: 'geom', sort: 'asc', ids: true };
+const TYPE_COUNT_MAX = 100_000;  // elements of a kept set whose types are counted (keptSets runs after every live count)
 
 class Engine {
   constructor(store) {
     this.store = store; this.version = -1; this.deadline = Infinity; this.ticks = 0; this.maxTimeout = Infinity;
     this.noWayNodeIds = NO_WAYNODE_IDS;   // the end of every way-node-ID message; NO_WAYNODE_IDS_FILE for an imported file
     this.dataTime = null;     // the OSM data's time (2026-11-09T21:22:17Z), set by whoever opened the bundle:
-  }                           // Overpass's timestamp_osm_base (engine.py data_time)
+                              // Overpass's timestamp_osm_base (engine.py data_time)
+    this.keepSets = false;    // keep each statement's last result set (keptSets, keptElements): the page's set view
+    this.kept = null;         // statement -> { line, into, runs, set } of the last run with keepSets
+    this.runs = 0;            // runs so far: kept sets are shown only while no other run has come since
+    this.keptRun = -1;
+    this.failed = null;       // { line, message, timedOut } of the statement a kept run stopped in
+    this.skipOut = false;     // run without printing (`out` changes no set): for counts only
+    this.timeoutError = null; // the last timeout thrown, to tell it from other errors
+  }
 
   /** Cooperative [timeout:] check (engine.py _tick): cheap enough for hot loops. */
   tick() {
@@ -6143,7 +6492,7 @@ class Engine {
    *  body takes milliseconds per element can't run minutes past its [timeout:]. */
   check() {
     this.ticks = 0;
-    if (performance.now() > this.deadline) throw this.timedOut();
+    if (performance.now() > this.deadline) throw (this.timeoutError = this.timedOut());
   }
 
   /** The timeout, naming the statement and line it stopped in (engine.py _timed_out): the remark is
@@ -6303,10 +6652,10 @@ class Engine {
     this.ticks = 0;
     this.current = null;
     this.derived = [];
+    this.runs++;
+    if (this.keepSets) { this.kept = new Map(); this.keptRun = this.runs; this.failed = null; }
     // no set exists before a statement writes it, `_` neither (aggregators.cc: set functions over it give no tag)
-    const ctx = { sets: new Map(), bbox: settings.bbox ?? null, usedAreas: false, val: '', forvals: new Map(), derivedIds: 0,
-      result: { version: 0.6, generator: 'osm-bypass browser', osm3s: null, elements: [] }, notes: new Set(notes),
-      incomplete: new Map() };
+    const ctx = this.context(settings, notes);
     try {
       for (const s of statements) this.exec(s, ctx);
     } catch (e) {
@@ -6314,6 +6663,35 @@ class Engine {
       throw e;
     }
     return this.answer(ctx, settings);
+  }
+
+  /**
+   * Runs a program's top-level statements again without printing or keeping sets, calling before(statement, ctx)
+   * ahead of each, after(ctx) at the end and afterEach(statement, ctx) after each, for at most `seconds` (hints.js counts variants of a query with the
+   * sets it would read; the worker reads sets for suggestions). Stops at the first error, running out of time
+   * included. The last run's state (kept sets, derived elements, its clock) is put back afterwards.
+   */
+  probe(src, seconds, before, after = null, afterEach = null) {
+    const saved = { keepSets: this.keepSets, skipOut: this.skipOut, derived: this.derived, deadline: this.deadline,
+      timeoutSeconds: this.timeoutSeconds, timeoutGiven: this.timeoutGiven, started: this.started, current: this.current };
+    try {
+      this.sync();                                   // the store as it is now (run() does the same)
+      const { settings, statements } = parse(src);
+      Object.assign(this, { keepSets: false, skipOut: true, derived: [], current: null, ticks: 0,
+        timeoutSeconds: seconds, timeoutGiven: false, started: performance.now() });
+      this.deadline = this.started + seconds * 1000;
+      const ctx = this.context(settings);
+      for (const s of statements) { before(s, ctx); this.exec(s, ctx); afterEach?.(s, ctx); }
+      after?.(ctx);
+    } catch { /* out of time, or an error the run itself reports */ }
+    finally { Object.assign(this, saved); }
+  }
+
+  /** The state of one run: its sets, its settings' bbox, the elements printed, notes. */
+  context(settings, notes = []) {
+    return { sets: new Map(), bbox: settings.bbox ?? null, usedAreas: false, val: '', forvals: new Map(), derivedIds: 0,
+      result: { version: 0.6, generator: 'osm-bypass browser', osm3s: null, elements: [] }, notes: new Set(notes),
+      incomplete: new Map() };
   }
 
   /** The result of what the query has printed (engine.py _answer). */
@@ -6375,7 +6753,72 @@ class Engine {
   exec(s, ctx) {
     const outer = this.current;
     this.current = s;
-    try { this.execStatement(s, ctx); } finally { this.current = outer; }
+    try { this.execStatement(s, ctx); }
+    catch (e) {                                      // the innermost statement is the first to see the error
+      if (this.keepSets && !this.failed) this.failed = { line: s.line, message: e.message, timedOut: e === this.timeoutError };
+      throw e;
+    }
+    finally { this.current = outer; }
+    if (this.keepSets && KEPT_KINDS.has(s.kind)) this.keep(s, ctx.sets.get(s.into) ?? new Set());
+  }
+
+  /** Notes the set a statement wrote. A reference, not a copy: statements store new sets and never change a
+   *  stored one. In a loop, the last run's set is kept and the runs are counted. */
+  keep(s, set) {
+    const k = this.kept.get(s);
+    if (k) { k.runs++; k.set = set; }
+    else this.kept.set(s, { line: s.line, seq: s.seq, into: s.into, runs: 1, set, loop: !KEPT_KINDS.has(s.kind) });
+  }
+
+  /** Whether the kept sets are the last run's: another run since may have changed the data or its derived elements. */
+  keptCurrent() { return this.kept !== null && this.keptRun === this.runs; }
+
+  /** Where the last kept run stopped, if it failed in a statement (not in parsing): { line, message, timedOut }. */
+  keptFailure() { return this.keptCurrent() ? this.failed : null; }
+
+  /** The kept sets of the last run, in the order their statements first ran: [{ line, seq, into, runs, count, types,
+   *  loop }]; loop: a foreach's or for's last round, what its body read. seq links each to its statement in the editor's outline (outline.js). */
+  keptSets() {
+    return this.keptCurrent() ? [...this.kept.values()].map(({ line, seq, into, runs, set, loop }) => ({ line, seq, into, runs, count: set.size,
+      types: this.typeCounts(set), ...(loop && { loop }) })) : [];
+  }
+
+  /** [nodes, ways, relations, areas, derived] in a set, for the editor's type marks; null for a set too large to
+   *  count on every run. */
+  typeCounts(set) {
+    if (set.size > TYPE_COUNT_MAX) return null;
+    const c = [0, 0, 0, 0, 0];
+    for (const r of set) c[this.typeOf(r)]++;
+    return c;
+  }
+
+  /** The k-th kept set (in keptSets' order) itself, or null. */
+  keptSet(k) { return this.keptCurrent() ? [...this.kept.values()][k]?.set ?? null : null; }
+
+  /** The k-th kept set (in keptSets' order) as Overpass elements with geometry, at most `limit` of them in
+   *  output order; null if there's no such set. */
+  keptElements(k, limit) {
+    const set = this.keptSet(k);
+    if (!set) return null;
+    this.deadline = performance.now() + this.timeoutSeconds * 1000;
+    const ctx = this.context({});
+    this.out({ ...KEPT_OUT, limit }, set, ctx);
+    return ctx.result.elements;
+  }
+
+  /** The ways and relations the k-th kept set's areas were made from, with geometry, at most `limit` of them,
+   *  each with `area`: that area's id. For drawing only: Overpass prints areas without geometry. */
+  keptAreaOutlines(k, limit) {
+    const set = this.keptSet(k);
+    if (!set) return null;
+    const areaOf = new Map();                       // the way or relation -> its area's id
+    for (const r of set) if (isArea(r) && areaOf.size < limit) areaOf.set(this.base(r), this.idOf(r));
+    if (!areaOf.size) return [];
+    this.deadline = performance.now() + this.timeoutSeconds * 1000;
+    const ctx = this.context({});
+    this.out({ ...KEPT_OUT, limit }, new Set(areaOf.keys()), ctx);
+    const areaId = new Map([...areaOf].map(([r, id]) => [this.typeName(r) + this.idOf(r), id]));
+    return ctx.result.elements.map(e => ({ ...e, area: areaId.get(e.type + e.id) }));
   }
 
   execStatement(s, ctx) {
@@ -6396,6 +6839,7 @@ class Engine {
         for (const r of this.storageOrder(sets.get(s.from) ?? new Set())) {
           this.tick();
           sets.set(s.into, new Set([r]));
+          if (this.keepSets) this.keep(s, sets.get(s.into));
           for (const sub of s.body) this.exec(sub, ctx);
         }
         sets.set(s.into, new Set());
@@ -6414,6 +6858,7 @@ class Engine {
         sets.set(s.into, new Set());
         for (const v of [...groups.keys()].sort(cpCompare)) {
           sets.set(s.into, groups.get(v));
+          if (this.keepSets) this.keep(s, sets.get(s.into));
           ctx.forvals.set(s.into, v);
           if (s.into === '_') ctx.val = v;
           for (const sub of s.body) this.exec(sub, ctx);
@@ -6447,7 +6892,7 @@ class Engine {
       case 'recurse': sets.set(s.into, this.recurse(s.op, sets.get(s.from) ?? new Set(), ctx)); break;
       case 'is_in': sets.set(s.into, this.isIn(s, ctx)); break;
       case 'map_to_area': sets.set(s.into, this.mapToArea(sets.get(s.from) ?? new Set(), ctx)); break;
-      case 'out': this.out(s, sets.get(s.from) ?? new Set(), ctx); break;
+      case 'out': if (!this.skipOut) this.out(s, sets.get(s.from) ?? new Set(), ctx); break;
     }
   }
 }
@@ -6462,6 +6907,273 @@ for (const topic of [QueryMethods, AreaMethods, RecurseMethods, MakeMethods, Out
 }
 
 return { Engine, Unsupported, Incomplete, RuntimeQLError, WAY_AREA_OFFSET, REL_AREA_OFFSET, parse };
+})();
+// ---- hints.js
+__m["hints.js"] = (() => {
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Hints when a query statement finds nothing, or much less than a near variant of it, for the editor's counts.
+// People rarely get here by bad syntax; they get the tagging wrong, and an empty or small answer reads as "there
+// are none here". The variants are the mistakes measured on real data:
+// - nodes only: `node[amenity=school]` finds 27 in one region, `nwr` 329 (schools, parks, hospitals and
+//   supermarkets are mostly mapped as areas);
+// - the wrong key: `amenity=museum` finds nothing where `tourism=museum` finds 48;
+// - an exact name: `name="Tesco"` finds 24, names containing it 64 (Tesco Express, Tesco Extra);
+// - an area by name: `area[name="X"]` finds nothing where the council area is "City of X".
+// Each variant is counted with the same inputs and other filters, and with the sets the statement would read
+// (Engine.probe). Hints state counts, not corrections: the query may mean exactly what it says.
+// Two more are about how areas are used, the hardest part of Overpass QL for most people:
+// - an area set read as an input set: `nwr[shop](.a)` keeps the elements of .a that are shops (none: .a holds an
+//   area), where `(area.a)` searches inside it;
+// - areas found and then not used: `{{geocodeArea:X}}; nwr[shop];` searches all the data, since a query reads `_`
+//   only when told to (`(area)`).
+// - relations where areas are needed: `rel[…]; nwr[shop](area);` finds nothing, since `(area)` searches only inside
+//   areas; `map_to_area` turns the relations into their areas (closed ways need nothing: they count as areas).
+const { escapeRegex } = __m["text.js"];
+
+const MIN_RATIO = 2;             // a variant is worth naming when it finds at least twice as many ...
+const MIN_EXTRA = 5;             // ... and at least this many more (any number, when the statement found nothing)
+const MAX_HINTS = 4;             // per query
+const MAX_PLACES = 5;            // boundaries and places listed for an area name that found none
+// Keys whose values are mostly kinds of feature, and get mixed up with each other (amenity=museum for
+// tourism=museum, shop=pharmacy for amenity=pharmacy, amenity=park for leisure=park)
+const MAIN_KEYS = ['amenity', 'tourism', 'shop', 'leisure', 'craft', 'office', 'healthcare', 'historic', 'man_made'];
+const ANY_VALUE = new Set(['yes', 'no']);      // office=yes for shop=yes is no mix-up: these say nothing about the kind
+const NWR = ['node', 'way', 'relation'];
+const AREA_TYPE = 3;             // Engine.typeOf of an area (an Overpass area object)
+const TYPE_LETTERS = { node: 'n', way: 'w', relation: 'r', rel: 'r', nwr: 'nwr', nw: 'nw', nr: 'nr', wr: 'wr' };
+const PLAIN = /^[A-Za-z_][A-Za-z0-9_:]*$/;
+
+/**
+ * The hints for a program, by statement line: [{ line, label, text, count, apply }]. `label` is short (the
+ * variant), `text` a sentence, `apply` { pattern, replacement } for that line's text (a regex source matching the
+ * filter or type as it's usually written; the replacement may use $1), or a list of such (the first that matches
+ * once is used), or null. Spends at most `seconds`; finds
+ * fewer when they run out.
+ */
+function findHints(engine, src, seconds) {
+  const hints = [];
+  let prev = null;                                   // the statement before, whose result is in ctx now
+  let areasIn_ = null;                               // { line, set } of the last statement that put areas into `_`
+  const writers = new Map();                         // set name -> the last top-level statement that wrote it
+  engine.probe(src, seconds, (st, ctx) => {
+    const found = [];
+    if (areasIn_ && !holdsAreas(engine, ctx.sets.get('_'))) areasIn_.overwrittenBy ??= prev?.line;
+    underscoreOverwritten(engine, st, areasIn_, ctx, found);
+    for (const [q, asked] of candidates(st)) {
+      areaSetAsInput(engine, q, ctx, st.line, found);
+      if (st.kind !== 'union' || q === st.items[0].st) areasNotUsed(engine, q, prev, ctx, st.line, found);   // later items read the item before
+      relationsAsAreas(engine, src, q, writers, ctx, st.line, found);
+      hintsFor(engine, q, asked, ctx, st.line, found);
+    }
+    hints.push(...found.slice(0, MAX_HINTS));
+    prev = st;
+  }, null, (st, ctx) => {                            // after each statement: did it put areas into `_`?
+    if ((st.into ?? '_') === '_' && holdsAreas(engine, ctx.sets.get('_'))) areasIn_ = { line: st.line, set: ctx.sets.get('_') };
+    if (st.into) writers.set(st.into, st);
+  });
+  return hints;
+}
+
+const SAVED_AREA_SET = 'a';                          // the name the fix gives the area (another if the query uses it)
+const HINT_SET = '\u0000hint';                      // a set name no query can write: for counting with the area
+
+/**
+ * `(area)` that reads `_` when `_` no longer holds the areas an earlier statement found: in a union every item
+ * writes `_` (`( node[…](area); way[…](area); )`: the way query reads the nodes), and so does every statement in
+ * between. Counted with those areas; the fix keeps them in a set (`->.a`) and reads that (`(area.a)`).
+ */
+function underscoreOverwritten(engine, st, areasIn_, ctx, out) {
+  if (!areasIn_) return;
+  const queries = st.kind === 'query' ? [st] : st.kind === 'union' ? st.items.map(x => x.st).filter(q => q.kind === 'query') : [];
+  const readers = queries.filter(q => q.filters.some(f => f.kind === 'inArea' && f.set === '_'));
+  // a top-level query reads `_` as it is now; in a union, only the first item does (the others read the item before)
+  const wrong = st.kind === 'union' ? readers.filter(q => q !== st.items[0].st || areasIn_.overwrittenBy) : areasIn_.overwrittenBy ? readers : [];
+  if (!wrong.length) return;
+  const name = ctx.sets.has(SAVED_AREA_SET) ? 'area1' : SAVED_AREA_SET;
+  const withAreas = (q) => ({ ...q, filters: q.filters.map(f => (f.kind === 'inArea' && f.set === '_' ? { kind: 'inArea', set: HINT_SET } : f)) });
+  ctx.sets.set(HINT_SET, areasIn_.set);
+  try {
+    for (const q of wrong) {
+      const n = engine.query(withAreas(q), ctx).size;
+      if (!n) continue;
+      const lines = [];
+      for (let l = areasIn_.line + 1; l <= q.line; l++) lines.push({ line: l, pattern: '\\(\\s*area\\s*\\)', replacement: `(area.${name})`, optional: true });
+      out.push({ line: q.line, label: `area.${name}`, count: n,
+        text: `By this line _ no longer holds line ${areasIn_.line}'s area: each statement in between replaced it. ` +
+              `Keep the area in a set (->.${name} on line ${areasIn_.line}) and read that, (area.${name}): ${n}.`,
+        apply: { edits: [{ line: areasIn_.line, pattern: ';(?=[^;]*$)', replacement: `->.${name};` }, ...lines] } });
+    }
+  } finally { ctx.sets.delete(HINT_SET); }
+}
+
+const holdsAreas = (engine, set) => !!set && [...set].some(r => engine.typeOf(r) === AREA_TYPE);
+// Filters through which a query already reads a set or an area (so it isn't ignoring the areas before it)
+const READS_SETS = new Set(['inArea', 'areaIds', 'around', 'pivot', 'recurse', 'rel', 'waycount', 'ids']);
+
+/** `nwr[…](.a)` or `nwr.a[…]` where .a holds areas: the same with `(area.a)` instead. */
+function areaSetAsInput(engine, q, ctx, line, out) {
+  if (q.typeName === 'area') return;
+  for (const name of q.inputs) {
+    if (!holdsAreas(engine, ctx.sets.get(name))) continue;
+    const found = engine.query(q, ctx).size;
+    const n = engine.query({ ...q, inputs: q.inputs.filter(x => x !== name), filters: [...q.filters, { kind: 'inArea', set: name }] }, ctx).size;
+    if (n <= found) continue;
+    const set = '.' + name, esc = escapeRegex(name);
+    out.push({ line, label: `area${set}`, count: n,
+      text: `${set} holds areas: (${set}) keeps the elements of that set (${found}), (area${set}) searches inside them (${n}).`,
+      apply: [{ pattern: `\\(\\s*\\.${esc}\\s*\\)`, replacement: `(area${set})` },                       // nwr[…](.a)
+              { pattern: `\\b${q.typeName}\\.${esc}\\b([^;]*);`, replacement: `${q.typeName}$1(area${set});` }] });   // nwr.a[…];
+  }
+}
+
+/** A query that reads no set right after a statement that found areas: the same inside them. */
+function areasNotUsed(engine, q, prev, ctx, line, out) {
+  if (!prev || q.typeName === 'area' || q.inputs.length || q.filters.some(f => READS_SETS.has(f.kind))) return;
+  const into = prev.into ?? '_';
+  if (prev.kind === 'out' || !holdsAreas(engine, ctx.sets.get(into))) return;
+  const found = engine.query(q, ctx).size;
+  const n = engine.query({ ...q, filters: [...q.filters, { kind: 'inArea', set: into }] }, ctx).size;
+  if (n >= found) return;
+  const filter = into === '_' ? '(area)' : `(area.${into})`;
+  out.push({ line, label: filter, count: n,
+    text: `Line ${prev.line} finds an area, but this query doesn't use it and searches all the data (${found}). ` +
+          `With ${filter} it searches inside the area (${n}).`,
+    apply: { pattern: ';', replacement: `${filter};` } });
+}
+
+const RELATION_TYPE = 2;         // Engine.typeOf of a relation
+
+/**
+ * `(area)` or `(area.r)` reading a set of relations without areas: Overpass searches only inside areas, so it finds
+ * nothing. Counted with the relations' areas (map_to_area); the fix adds `map_to_area` right after the statement
+ * that wrote the set. Relations without an area (an unnamed multipolygon) give no hint.
+ */
+function relationsAsAreas(engine, src, q, writers, ctx, line, out) {
+  for (const f of q.filters) {
+    if (f.kind !== 'inArea') continue;
+    const set = ctx.sets.get(f.set), writer = writers.get(f.set);
+    if (!set || !writer || holdsAreas(engine, set) || ![...set].some(r => engine.typeOf(r) === RELATION_TYPE)) continue;
+    let areas;
+    try { areas = engine.mapToArea(set, ctx); } catch { continue; }            // a relation cut by the saved area's edge
+    if (!areas.size) continue;
+    const found = engine.query(q, ctx).size;
+    ctx.sets.set(HINT_SET, areas);
+    let n;
+    try { n = engine.query({ ...q, filters: q.filters.map(g => (g === f ? { kind: 'inArea', set: HINT_SET } : g)) }, ctx).size; }
+    finally { ctx.sets.delete(HINT_SET); }
+    if (!more(n, found)) continue;
+    const name = f.set === '_' ? '_' : '.' + f.set;
+    const fix = f.set === '_' ? ' map_to_area;' : ` .${f.set} map_to_area->.${f.set};`;
+    out.push({ line, label: 'map_to_area', count: n,
+      text: `${name} holds relations, and (area${f.set === '_' ? '' : name}) searches only inside areas (${found}). ` +
+            `map_to_area after line ${writer.line} turns the relations into their areas (${n}).`,
+      apply: { edits: [{ line: writer.line, pattern: nthSemicolon(src, writer), replacement: ';' + fix }] } });
+  }
+}
+
+/** A regex source matching the `;` that ends statement `st` on its line (counted from the line's start). */
+function nthSemicolon(src, st) {
+  const lineStart = src.lastIndexOf('\n', st.end - 1) + 1;
+  const before = (src.slice(lineStart, st.end - 1).match(/;/g) ?? []).length;
+  return `(?<=^(?:[^;]*;){${before}}[^;]*);`;
+}
+
+/** [query, the element types it and its siblings ask for] to look at before `st` runs: itself, or a union's
+ *  queries that don't read `_` (inside a union `_` is the previous item's result, not known yet). In
+ *  `(node[k=v]; way[k=v];)` the node query isn't "nodes only". */
+function candidates(st) {
+  if (st.kind === 'query') return [[st, TYPE_LETTERS[st.typeName] ?? '']];
+  if (st.kind !== 'union') return [];
+  const queries = st.items.map(i => i.st).filter(q => q.kind === 'query');
+  const same = (a, b) => JSON.stringify([a.inputs, a.filters]) === JSON.stringify([b.inputs, b.filters]);
+  return queries.filter(q => !readsDefaultSet(q))
+    .map(q => [q, queries.filter(o => same(o, q)).map(o => TYPE_LETTERS[o.typeName] ?? '').join('')]);
+}
+const readsDefaultSet = (q) => q.inputs.includes('_') || q.filters.some(f => f.set === '_');
+
+/** Adds one query statement's hints to `out`. */
+function hintsFor(engine, q, asked, ctx, line, out) {
+  const exact = q.filters.filter(f => f.kind === 'eq');
+  if (!exact.length) return;
+  const count = (variant) => engine.query(variant, ctx).size;
+  if (q.typeName === 'area') {
+    const name = exact.find(f => f.key === 'name');
+    if (name) areaHint(engine, q, name, ctx, line, out);
+    return;
+  }
+  const found = count(q);
+  const add = (n, label, text, apply) => { if (more(n, found)) out.push({ line, label, text, count: n, apply }); };
+  if ((q.typeName === 'node' || q.typeName === 'way') && !(asked.includes('n') && asked.includes('w'))) {
+    const n = count({ ...q, types: NWR, typeName: 'nwr' });
+    add(n, 'nwr', `${selector(q)} finds ${found}, with ${q.typeName === 'node' ? 'ways' : 'nodes'} and relations too ` +
+        `(nwr) ${n}. Many features are mapped as areas; out center gives them a point.`,
+        { pattern: `\\b${q.typeName}\\b(?=\\s*[\\[(.])`, replacement: 'nwr' });
+  }
+  for (const t of exact) {
+    const variants = MAIN_KEYS.includes(t.key) && !ANY_VALUE.has(t.value) ? MAIN_KEYS.filter(k => k !== t.key).map(k => ({ ...t, key: k }))
+      : t.key === 'name' ? [{ kind: 're', key: 'name', re: new RegExp(escapeRegex(t.value), 'i'), source: t.value },
+                            { ...t, key: 'brand' }]
+      : [];
+    for (const alt of variants) {
+      const n = count({ ...q, filters: q.filters.map(f => (f === t ? alt : f)) });
+      const label = filterText(alt);
+      add(n, label, `[${filterText(t)}] finds ${found}; [${label}] finds ${n}, with the same other filters.`,
+          { pattern: filterPattern(t), replacement: `[${filterQL(alt)}]` });
+    }
+  }
+}
+
+/** For area[name=X] that found no boundary or place: those named exactly X (other filters dropped:
+ *  area[admin_level=8][name="City of X"] is level 6), else those whose name contains X. */
+function areaHint(engine, q, name, ctx, line, out) {
+  const found = [...engine.query(q, ctx)].map(r => engine.elem(r).tags());
+  if (found.some(isPlace)) return;
+  const what = found.length ? `finds ${found.length} areas, none of them a boundary or place` : 'finds nothing';
+  let places = placesNamed(engine, name, ctx), how = `named exactly ${quote(name.value)}`;
+  if (!places.length) {
+    places = placesNamed(engine, { kind: 're', key: 'name', re: new RegExp(escapeRegex(name.value), 'i') }, ctx);
+    how = 'whose name contains it';
+  }
+  if (!places.length) return;
+  places.sort((a, b) => level(a) - level(b) || a.name.length - b.name.length || a.name.localeCompare(b.name));
+  const listed = places.slice(0, MAX_PLACES).map(placeText).join(', ') +
+    (places.length > MAX_PLACES ? ` and ${places.length - MAX_PLACES} more` : '');
+  const best = places[0].name;
+  out.push({ line, label: quote(best), count: places.length,
+    text: `area[name=${quote(name.value)}] ${what}. Boundaries and places ${how}: ${listed}.`,
+    apply: best === name.value ? null : { pattern: filterPattern(name), replacement: `[name=${quote(best)}]` } });
+}
+
+/** The administrative boundaries and places (as areas) matching a name filter, one per name. */
+function placesNamed(engine, nameFilter, ctx) {
+  const byName = new Map();
+  for (const extra of [{ kind: 'eq', key: 'boundary', value: 'administrative' }, { kind: 'key', key: 'place' }]) {
+    const q = { kind: 'query', types: ['area'], typeName: 'area', filters: [nameFilter, extra], inputs: [] };
+    for (const r of engine.query(q, ctx)) {
+      const t = engine.elem(r).tags();
+      if (t.name && !byName.has(t.name)) byName.set(t.name, t);
+    }
+  }
+  return [...byName.values()];
+}
+
+// ---- small helpers
+const more = (n, found) => (found === 0 ? n > 0 : n >= MIN_RATIO * found && n - found >= MIN_EXTRA);
+const isPlace = (t) => t.boundary === 'administrative' || 'place' in t;
+const level = (t) => (Number.isFinite(parseInt(t.admin_level, 10)) ? parseInt(t.admin_level, 10) : 99);  // places last
+const placeText = (t) => `${t.name} (${t.admin_level ? 'admin_level ' + t.admin_level : 'place=' + (t.place ?? '?')})`;
+const quote = (s) => (PLAIN.test(s) ? s : JSON.stringify(s));
+/** A tag filter as shown in a hint: k=v, or k~text,i for "names containing it". */
+const filterText = (f) => (f.kind === 'eq' ? `${quote(f.key)}=${quote(f.value)}` : `${quote(f.key)}~${quote(f.source)},i`);
+/** The same filter as QL to put in the editor (a regex value escaped). */
+const filterQL = (f) => (f.kind === 'eq' ? filterText(f) : `${quote(f.key)}~${JSON.stringify(escapeRegex(f.source))},i`);
+/** A regex source matching [k=v] as people write it: optional quotes and spaces. */
+function filterPattern(f) {
+  return `\\[\\s*(["']?)${escapeRegex(f.key)}\\1\\s*=\\s*(["']?)${escapeRegex(f.value)}\\2\\s*\\]`;
+}
+const selector = (q) => q.typeName + q.filters.filter(f => f.kind === 'eq').map(f => `[${filterText(f)}]`).join('');
+
+return { findHints };
 })();
 // ---- render.js
 __m["render.js"] = (() => {
@@ -7098,7 +7810,7 @@ function cmp(a, b) {
   return 0;
 }
 
-return { Geocoder };
+return { NAME_KEYS, Geocoder };
 })();
 globalThis.Bypass = { ...__m["bundle.js"], ...__m["store.js"], ...__m["engine.js"], ...__m["tes.js"], expand: __m["turbo.js"].expand, Geocoder: __m["geocode.js"].Geocoder, render: __m["render.js"].render };
 })();

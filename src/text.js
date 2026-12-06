@@ -18,3 +18,6 @@ export function cpCompare(a, b) {
   }
   return a.length < b.length ? -1 : a.length > b.length ? 1 : 0;
 }
+
+/** A text as a regular expression that matches it alone. */
+export const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

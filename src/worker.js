@@ -3,16 +3,19 @@
 // tiles and the query engine. The page sends {id, cmd, args}; the worker answers {id, ok, result | error}
 // and may send {id, progress} in between. {cmd: 'cancel'} stops a running download.
 
-import { Bundle, BundleReplaced, urlSource, blobSource, bytesSource, unsealChunk, tileBounds } from './bundle.js';
+import { Bundle, BundleReplaced, urlSource, blobSource, bytesSource, unsealChunk } from './bundle.js';
 import { coverage, isPlanet } from './coverage.js';
 import { TileStore } from './store.js';
 import { Geocoder } from './geocode.js';
+import { Places } from './places.js';
 import { Engine, Unsupported } from './engine.js';
 import { NO_WAYNODE_IDS_FILE } from './errors.js';
 import { expand } from './turbo.js';
 import { render } from './render.js';
 import * as lib from './library.js';
 import { tileIndex } from './spatial.js';
+import { summarize } from './set-summary.js';
+import { findHints } from './hints.js';
 
 const PARALLEL = 6;
 const PROGRESS_MS = 200;      // how often a download reports the bytes arriving
@@ -32,11 +35,13 @@ const RECHECK_MS = 60_000;      // estimate, then create a moment later: one hea
 let cancelled = false;
 
 const post = (m) => self.postMessage(m);
+let inFlight = 0;               // commands started and not finished: more than one while a download awaits its tiles
 
 self.onmessage = async (ev) => {
   const { id, cmd, args = {} } = ev.data;
   if (cmd === 'cancel') { cancelled = true; return; }
   const progress = (p) => post({ id, progress: p });
+  inFlight++;
   try {
     const result = await COMMANDS[cmd](args, progress);
     post({ id, ok: true, result });
@@ -45,7 +50,7 @@ self.onmessage = async (ev) => {
     console.error(e);
     if (e instanceof RangeError && /call stack/i.test(e.message)) e.message = 'The query is nested too deeply.';
     post({ id, ok: false, error: e.message || String(e), kind: e.kind ?? (e instanceof Unsupported ? 'unsupported' : e instanceof SyntaxError ? 'syntax' : 'error'), extra: e.extra });
-  }
+  } finally { inFlight--; }
 };
 
 /** Builds the ID index and each tile's grid between messages, so the first query doesn't wait for them
@@ -204,11 +209,17 @@ async function dropMerged(others) {
 const MAX_AREA_BYTES = 300e6;
 // The largest result the page takes: its text, the elements and the map's copy come to about 9 times this.
 const MAX_RESULT_BYTES = 100e6;
+const SET_SHOWN_MAX = 10_000;   // elements of a statement's set sent to the page: enough to see, quick to draw
+const AREA_OUTLINES_MAX = 200;  // areas of a set drawn by their outlines (a boundary's outline can be large)
+const LIVE_TIMEOUT_S = 2;       // the editor's counts while typing: a run stops after this, keeping the counts so far
+const HINT_SECONDS = 1.5;       // for counting near variants of the query's statements (hints.js), after a run that
+                                // took less than half of it; fewer hints when it runs out
+/** The hints for a query that ran in `ms`, or none when it took too long to look. */
+const hintsAfter = (engine, query, ms) => (ms < HINT_SECONDS * 500 ? findHints(engine, query, HINT_SECONDS) : []);
+let runs = 0;                   // queries run: a set asked for by an older run's number is gone
 const SUGGEST_LIMIT = 10;
-const PLACE_FIND_LIMIT = 8;       // the map's place search: places listed for one name
-// what the place search says an object is when it isn't a place: its first main tag of these
-const KIND_KEYS = ['amenity', 'shop', 'tourism', 'railway', 'public_transport', 'aeroway', 'leisure', 'historic', 'natural',
-  'highway', 'building', 'landuse', 'waterway', 'man_made', 'office', 'craft'];
+/** The names in the open saved area, or null without one; listed once, until its data changes. */
+const places = () => cur && (cur.places ??= new Places(cur.engine, cur.meta));
 /** Features per key (key = null) or per value of one key, over all tiles of a store: tag tables are shared, so
  *  each table is counted once with the number of features that use it. */
 function countTags(store, key) {
@@ -378,6 +389,7 @@ const COMMANDS = {
       }, progress);
       if (ok) meta.boxes = p.boxes;
       cur.tagCounts = null;                          // new tiles: the Wizard's counts are counted again
+      cur.places = null;                             // and the names to suggest listed again
       if (ok && meta.autoName) { meta.name = await uniqueName(placeName(box), meta.id); delete meta.autoName; }
       await lib.writeMeta(meta);
       const merged = ok ? await dropMerged(others) : [];
@@ -405,33 +417,17 @@ const COMMANDS = {
     return { updated: true, added: p.want.length, merged, seconds: seconds(), info: info() };
   },
 
-  /** Runs a query on the open library. bbox = [s, w, n, e] and center = [lat, lon] are the map view. */
   /**
    * For the Wizard's suggestions: keys (key = null), or one key's values, in the open saved area that start with
    * `prefix`, most common first, with roughly how many features have them (a feature spread over several tiles
    * counts once per tile). Counted once per key and kept until the area changes.
    */
-  /**
-   * For the map's place search: the objects a geocode shortcut would pick from for `text` (Geocoder.qualified), best
-   * first, as { name, kind, bbox: [s, w, n, e], regions }; kind is the place, "admin_level N", "boundary", a main tag
-   * (KIND_KEYS) or the type; regions the administrative areas holding it, largest first (Geocoder.regions).
-   */
-  placeFind({ text, limit = PLACE_FIND_LIMIT }) {
+  // names of places, streets and everything else (places.js): for the geocode shortcuts and the map's place search
+  placeSuggest(args) { return places()?.suggest(args) ?? []; },
+  nameSuggest(args) { return places()?.suggestAny(args) ?? []; },
+  placeFind({ text }) {
     if (!cur) throw new Error('No saved area open.');
-    const e = cur.engine;
-    e.sync();
-    const geo = new Geocoder(e), [, cands] = geo.qualified(text);
-    const out = [];
-    for (const r of cands.slice(0, limit)) {
-      const b = e.wsen(r);
-      if (!b) continue;
-      const level = e.tag(r, 'admin_level'), boundary = e.tag(r, 'boundary'), place = e.tag(r, 'place');
-      const main = KIND_KEYS.find(k => e.tag(r, k) !== undefined);
-      const kind = place ?? (boundary === 'administrative' && level ? `admin_level ${level}` : boundary ? 'boundary'
-        : main ? `${main}=${e.tag(r, main)}` : e.typeName(r));
-      out.push({ name: e.tag(r, 'name') ?? text, kind, bbox: [b[1], b[0], b[3], b[2]], regions: geo.regions(r) });
-    }
-    return out;
+    return places().find(text);
   },
 
   tagSuggest({ key = null, prefix = '', limit = SUGGEST_LIMIT }) {
@@ -444,6 +440,7 @@ const COMMANDS = {
     return out.sort((a, b) => b[1] - a[1]).slice(0, limit);
   },
 
+  /** Runs a query on the open library. bbox = [s, w, n, e] and center = [lat, lon] are the map view. */
   async run({ query, bbox, center }) {
     if (!cur) throw new Error('No saved area open. Pan to your area and click Load this area.');
     const t0 = performance.now();
@@ -452,8 +449,22 @@ const COMMANDS = {
     const geo = new Geocoder(cur.engine, { areaName: cur.meta.name });
     const geocoder = (kind, text) => geo.shortcut(kind, text, geoNotes);
     const expanded = expand(query, { bbox, center, geocoder });
-    const res = cur.engine.run(expanded, geoNotes);
+    runs++;
+    cur.engine.keepSets = true;                          // for the editor's sets (setElements), not the worker's own runs
+    let res;
+    const runsBefore = cur.engine.runs;                  // unchanged if the query didn't parse
+    try { res = cur.engine.run(expanded, geoNotes); }
+    catch (e) {                                          // the counts up to the statement that failed
+      if (cur.engine.runs !== runsBefore) {
+        const failure = cur.engine.keptFailure();
+        const hints = failure?.timedOut ? [] : hintsAfter(cur.engine, expanded, performance.now() - t0);
+        e.extra = { ...e.extra, sets: cur.engine.keptSets(), failure, hints, run: runs };
+      }
+      throw e;
+    }
+    finally { cur.engine.keepSets = false; }
     const ms = Math.round(performance.now() - t0);
+    const hints = hintsAfter(cur.engine, expanded, ms);
     const notes = res.bypass?.notes ?? [];
     // the format the query asks for; without [out:…] Overpass answers in XML, and so do we
     const { format, contentType, body } = render(res, res.settings, 'xml');
@@ -463,7 +474,56 @@ const COMMANDS = {
         : `[maxsize:${res.settings.maxsize}]`}). Use a smaller area or more tags, or out count, out center or out tags.`);
     }
     return { elements: res.elements, notes, ms, body, format, contentType, csv: res.settings.csv ?? null,
-             expanded: expanded !== query ? expanded : null };
+             expanded: expanded !== query ? expanded : null, sets: cur.engine.keptSets(), hints, run: runs };
+  },
+
+  /**
+   * The editor's counts while the query is written: the query run without printing, for at most LIVE_TIMEOUT_S.
+   * Returns { sets, failure, run } (the sets up to a statement that failed or ran out of time), { error } when the
+   * query doesn't parse, or null when there's nothing to run on or a download is under way.
+   */
+  liveSets({ query, bbox, center }) {
+    if (!cur || inFlight > 1) return null;
+    const engine = cur.engine, maxTimeout = engine.maxTimeout;
+    runs++;
+    engine.keepSets = engine.skipOut = true;
+    engine.maxTimeout = Math.min(maxTimeout, LIVE_TIMEOUT_S);
+    const runsBefore = engine.runs;                      // unchanged if the query didn't parse
+    let expanded, t0;
+    try {
+      engine.sync();
+      const geo = new Geocoder(engine);
+      expanded = expand(query, { bbox, center, geocoder: (kind, text) => geo.shortcut(kind, text, []) });
+      t0 = performance.now();
+      engine.run(expanded);
+    } catch (e) {
+      if (engine.runs === runsBefore || !engine.keptFailure()) return { error: e.message };
+    } finally {
+      engine.keepSets = engine.skipOut = false;
+      engine.maxTimeout = maxTimeout;
+    }
+    const failure = engine.keptFailure() && { ...engine.keptFailure() };
+    if (failure?.timedOut) failure.message = `Stopped after ${LIVE_TIMEOUT_S} s. Run lets it finish.`;
+    // the statements before one that failed still get hints (the probe stops where the run stopped)
+    const hints = failure?.timedOut ? [] : hintsAfter(engine, expanded, performance.now() - t0);
+    return { sets: engine.keptSets(), failure, hints, run: runs };
+  },
+
+  /** What the k-th statement's set of run number `run` holds (set-summary.js), for the editor's popover. */
+  async setSummary({ run, k }) {
+    const set = cur && run === runs ? cur.engine.keptSet(k) : null;
+    if (!set) throw new Error('Run the query again to see this set.');
+    return summarize(cur.engine, set);
+  },
+
+  /** The k-th statement's set of run number `run` (run's `sets`), as JSON with geometry, its first SET_SHOWN_MAX
+   *  elements, and `outlines`: the ways and relations its areas were made from, to draw the areas. */
+  setElements({ run, k }) {
+    const elements = cur && run === runs ? cur.engine.keptElements(k, SET_SHOWN_MAX) : null;
+    if (!elements) throw new Error('Run the query again to see this set.');
+    const outlines = cur.engine.keptAreaOutlines(k, AREA_OUTLINES_MAX);
+    const body = JSON.stringify({ version: 0.6, generator: 'osm-bypass browser', elements });
+    return { elements, outlines, body, format: 'json', contentType: 'application/json', csv: null };
   },
 };
 

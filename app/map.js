@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Bypass Web, app/map.js: The map (ui-map.js), the tabs, the open saved area in the header and on the map, and the other saved areas (outlines, the switch banner).
+// Bypass Web, app/map.js: The map (ui-map.js), the tabs, and the open saved area in the header and on the map.
 // An ES module, loaded through app/main.js; it imports what it uses from the other modules and ui-map.js.
 import { call, esc, fmtBytes, fmtDate, fmtDay, LS, srcLabel } from "./core.js";
-import { cm, fillExamples } from "./editor.js";
-import { dl, openLibrary } from "./areas.js";
-import { addNote, running } from "./run.js";
+import { cm } from "./editor.js";
+import { addNote } from "./notes.js";
 import { BASEMAPS, DEFAULT_BASEMAP, ResultMap } from "../ui-map.js";
 import { allCovered, cellOf, mostlyCovered } from "./near.js";
 
@@ -45,10 +44,10 @@ const rmap = new ResultMap(mapEl, {
   basemap: LS.get("basemap", DEFAULT_BASEMAP), center: sv ? [sv.lat, sv.lng] : first.center, zoom: sv ? sv.z : first.zoom,
   onError: (m) => { if (!/Failed to fetch|AbortError/.test(m)) console.warn("map:", m); },
   onStyleError: (m) => addNote(m),
-  onAreaClick: (id, name) => { if (!running && dl.ov.hidden) openLibrary(id, name); },
   // a query's front matter style replaces the basemap: no menu while it does (the saved choice stays for later)
   onStyleSource: (fromQuery) => { document.getElementById("basemap").hidden = fromQuery; },
-  placeSearch: { find: (name) => call("placeFind", { text: name }), where: "in the saved area" },
+  placeSearch: { find: (name) => call("placeFind", { text: name }), where: "in the saved area",
+    suggest: (prefix) => call("nameSuggest", { prefix }) },
 });
 {
   const bm = document.getElementById("basemap");
@@ -150,6 +149,9 @@ function showTab(v) {
 
 // ---- the open saved area
 let info = null;
+const areaListeners = [];
+/** Calls `f` whenever another area is open, or the open one has new data. */
+function onAreaChange(f) { areaListeners.push(f); }
 function showInfo(i) {
   info = i;
   const bits = [], meta = document.getElementById("meta");
@@ -166,57 +168,14 @@ function showInfo(i) {
   meta.innerHTML = bits.join(" · ");
   meta.title = i ? `From ${srcLabel(i.source)}` + (i.tiles ? `, revision ${i.revision} (${fmtDate(i.timestamp)}): ` +
     `${i.tiles} tiles, ${fmtBytes(i.bytes)}, ${i.features.toLocaleString()} features` : "") : "";
-  fillExamples();
   document.title = i ? `${i.name} · Bypass Web` : "Bypass Web";
   covCells = new Set(i ? i.coverage.cells : []);
   // Where the saved tiles hold complete data: outlined; the map outside it is shaded.
   rmap.setCoverage(i ? i.coverage.rings : null, i ? i.coverage.shade : null);
-  if (i) rememberExtent(i.id, coverageBounds());
-  refreshOtherAreas();
+  for (const f of areaListeners) f();
 }
 
-// ---- the other saved areas: drawn on the map, and offered when the map centre moves into one
-let otherAreas = [];                     // [{ id, name, boxes: [[w, s, e, n]] }]
-let dismissedArea = null;                // the area whose offer was closed with ×: not offered again until another is
-/** An area's outline for when it isn't open: its downloaded boxes, or (imported areas have none) its extent
- *  as last seen open. Extents are kept per area in localStorage. */
-function rememberExtent(id, bounds) {
-  if (!bounds) return;
-  const [s, w, n, e] = bounds, all = JSON.parse(LS.get("extents", "{}") || "{}");
-  all[id] = [w, s, e, n]; LS.set("extents", JSON.stringify(all));
-}
-async function refreshOtherAreas() {
-  let libs = [];
-  try { libs = (await call("libraries")).libraries; } catch (e) { return; }
-  const extents = JSON.parse(LS.get("extents", "{}") || "{}");
-  otherAreas = libs.filter(f => !f.broken && f.id !== info?.id)
-    .map(f => ({ id: f.id, name: f.name, boxes: f.boxes?.length ? f.boxes : extents[f.id] ? [extents[f.id]] : [] }))
-    .filter(a => a.boxes.length);
-  rmap.setOtherAreas(otherAreas);
-  offerOtherArea();
-}
-/**
- * When the open area is out of view and another saved area is in it, a banner at the top of the map offers that
- * one (the one covering most of the view). Clicking an area's outline or name opens it directly.
- */
-function offerOtherArea() {
-  const banner = document.getElementById("area-offer"), v = rmap.view();
-  if (!v) return;
-  const [s, w, n, e] = v.bbox, cb = info ? coverageBounds() : null;
-  const openInView = cb && !(cb[3] < w || cb[1] > e || cb[2] < s || cb[0] > n);
-  let best = null, bestOverlap = 0;
-  for (const a of otherAreas) for (const [bw, bs, be, bn] of a.boxes) {
-    const ow = Math.min(e, be) - Math.max(w, bw), oh = Math.min(n, bn) - Math.max(s, bs);
-    if (ow > 0 && oh > 0 && ow * oh > bestOverlap) { best = a; bestOverlap = ow * oh; }
-  }
-  if (!best || openInView || running || !dl.ov.hidden || best.id === dismissedArea) { banner.hidden = true; return; }
-  banner.querySelector("span").textContent = `${best.name} is saved here.`;
-  banner.querySelector(".open").textContent = `Open ${best.name}`;
-  banner.querySelector(".open").onclick = () => { banner.hidden = true; openLibrary(best.id, best.name); };
-  banner.querySelector(".close").onclick = () => { banner.hidden = true; dismissedArea = best.id; };
-  banner.hidden = false;
-}
-rmap.on("moveend", offerOtherArea);
+// ---- where the open area's data is complete
 // complete-data cells on the finest tile grid (zoom info.coverage.z), as "col,row"
 let covCells = new Set();
 /** The cell [col, row] of a point on the coverage grid. */
@@ -261,5 +220,5 @@ function outsideCoverage(e) {
   return !pts.some(([la, lo]) => inCoverage(la, lo));
 }
 
-export { coverageBounds, inCoverage, info, outsideCoverage, refreshOtherAreas, rmap, savedView, showInfo, showTab,
+export { coverageBounds, inCoverage, info, onAreaChange, outsideCoverage, rmap, savedView, showInfo, showTab,
   viewCovered, viewMostlyCovered };

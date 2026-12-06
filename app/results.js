@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Bypass Web, app/results.js: Results: the Data and Table tabs, drawing and popups, JOSM, map-app links, tag values as links, Similar.
 // An ES module, loaded through app/main.js; it imports what it uses from the other modules and ui-map.js.
-import { button, esc, flash, fmtBytes, JOSM_LIMIT, MAP_LIMIT, setStatus, TABLE_COLS, TABLE_FILTER_MS, TABLE_PAGE } from "./core.js";
-import { cm, TOUCH } from "./editor.js";
+import { button, esc, flash, fmtBytes, JOSM_LIMIT, MAP_LIMIT, setStatus, TABLE_COLS, TABLE_FILTER_MS, TABLE_PAGE, TOUCH } from "./core.js";
+import { cm } from "./editor.js";
 import { outsideCoverage, rmap } from "./map.js";
 import { run } from "./run.js";
 import { toGeoJSON } from "../ui-map.js";
@@ -319,11 +319,11 @@ const FM_IGNORED = ["server", "type", "controls", "transform", "querySources"];
 /** Draws the results; `fit: false` leaves the map where it is, `rerun` (a re-run on pan) keeps an open popup. */
 function draw(els, config, { fit = true, rerun = false } = {}) {
   lastEls = els;
-  const { fc, count, skipped } = toGeoJSON(els, { dim: e => outsideCoverage(e) === true,
+  const { fc, count, skipped, noGeometry } = toGeoJSON(els, { dim: e => outsideCoverage(e) === true,
     showUntagged: document.getElementById("untagged").checked, max: MAP_LIMIT });
   rmap.setResults(fc, config, popup, { rerun });
   if (fit && count && document.getElementById("fit").checked) rmap.fitResults();
-  return { count, skipped };
+  return { count, skipped, noGeometry };
 }
 function downloadText(text, type, name) {
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type }));

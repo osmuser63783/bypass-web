@@ -10,7 +10,7 @@ import { INSIDE, OUTSIDE } from './areas.js';
 import { forEachInBox } from './spatial.js';
 import { Unsupported, WAY_AREA_OFFSET, REL_AREA_OFFSET } from './engine.js';
 
-const NAME_KEYS = ['name', 'name:en', 'int_name', 'official_name', 'short_name', 'alt_name', 'loc_name'];
+export const NAME_KEYS = ['name', 'name:en', 'int_name', 'official_name', 'short_name', 'alt_name', 'loc_name'];
 const PLACE_RANK = { continent: 0, country: 1, state: 2, region: 3, province: 3, county: 4, district: 5, municipality: 5,
   city: 6, borough: 7, town: 7, suburb: 8, quarter: 9, village: 9, neighbourhood: 10, hamlet: 10, locality: 11 };
 const TYPE = ['node', 'way', 'relation'];

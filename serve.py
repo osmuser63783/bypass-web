@@ -19,9 +19,13 @@ class NoCache(http.server.SimpleHTTPRequestHandler):
         super().end_headers()
 
 
+class Server(http.server.ThreadingHTTPServer):
+    request_queue_size = 128     # the page asks for about 90 files at once; the default, 5, drops some of them
+
+
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8770
     handler = functools.partial(NoCache, directory=os.path.dirname(os.path.abspath(__file__)))
-    with http.server.ThreadingHTTPServer(("127.0.0.1", port), handler) as srv:
+    with Server(("127.0.0.1", port), handler) as srv:
         print(f"serving {handler.keywords['directory']} on http://127.0.0.1:{port}/", flush=True)
         srv.serve_forever()

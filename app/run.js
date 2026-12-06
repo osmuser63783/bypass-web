@@ -2,11 +2,17 @@
 // Bypass Web, app/run.js: Running a query: Run/Stop, the busy indicator, errors and notes.
 // An ES module, loaded through app/main.js; it imports what it uses from the other modules and ui-map.js.
 import { button, call, esc, LS, restartWorker, setStatus } from "./core.js";
-import { cm, queryLoads } from "./editor.js";
+import { cm, queryLoads, showSetCounts } from "./editor.js";
 import { coverageBounds, inCoverage, info, outsideCoverage, rmap, showTab, viewCovered, viewMostlyCovered } from "./map.js";
 import { loadArea, openLibrary } from "./areas.js";
-import { draw, FM_IGNORED, last, setLast, showData, showTable } from "./results.js";
+import { draw, FM_IGNORED, setLast, showData, showTable } from "./results.js";
+import { helpFor } from "./error-help.js";
+import { badge, showNotes } from "./notes.js";
+import { BBOX_SHORTCUT, CENTER_SHORTCUT } from "./pick.js";
+import { dropPick, keepResultStatus, setActions } from "./picked-sets.js";
 import { splitFrontMatter } from "../ui-map.js";
+import { outline } from "../src/outline.js";
+import { missingOut } from "../src/flow.js";
 
 // ---- run
 const runBtn = document.getElementById("run");
@@ -41,6 +47,7 @@ function applyNewOptions(options) {
   if (!set.length) return null;
   return `Map ${set.join(", ")} set by the query's options.`;
 }
+cm.on("run", () => run());
 runBtn.onclick = () => showsStop() ? stopRun() : run();     // a quick re-run on pan shows Run: a click queues a Run
 /** While a query runs, Run becomes Stop (a re-run on pan: only once it takes longer than RUN_BUSY_DELAY_MS). */
 function setRunning(on) {
@@ -77,7 +84,8 @@ function noteView() {
 rmap.on("moveend", noteView);
 rmap.on("resize", noteView);
 
-const BBOX_SHORTCUT = /\{\{\s*(bbox|wsen)\s*\}\}/, CENTER_SHORTCUT = /\{\{\s*center\s*\}\}/;
+/** Whether a query's answer depends on the map view. */
+const usesView = (query) => BBOX_SHORTCUT.test(query) || CENTER_SHORTCUT.test(query);
 const NO_DATA_HERE = "No saved data here yet. The query runs after the download.";
 /** Whether Run opens Load this area first: no saved area open, or a query about the map view that the open area's
  *  outlined part covers too little of (less than half its area and less than 80 % of its width and of its height,
@@ -85,7 +93,7 @@ const NO_DATA_HERE = "No saved data here yet. The query runs after the download.
 function needsArea(query, v) {
   if (!v.bbox) return false;                       // no view to offer (the map has never been shown)
   if (!info?.tiles) return true;
-  return (BBOX_SHORTCUT.test(query) || CENTER_SHORTCUT.test(query)) && !viewMostlyCovered(v.bbox);
+  return usesView(query) && !viewMostlyCovered(v.bbox);
 }
 let runIsLive = false;                   // the run under way is a re-run on pan
 let runAfter = false;                    // Run was asked for while a re-run on pan was under way
@@ -106,6 +114,8 @@ async function run({ live = null } = {}) {
   const v = live || lastView || { bbox: null, center: null };
   const query = fm.query;
   if (!query.trim()) { setStatus("Write a query first, or pick one from Examples.", "err"); return; }
+  const wrong = !live && !info?.tiles && outline(text).error;       // with no data yet: the mistake first, then the download
+  if (wrong) { showError(Object.assign(new Error(wrong.message), { kind: "syntax" })); return; }
   if (!live && needsArea(query, v)) { loadArea(v.bbox, null, { lead: NO_DATA_HERE, runAfter: true }); return; }
   if (!live) lastRun = { text, bbox: BBOX_SHORTCUT.test(query), center: CENTER_SHORTCUT.test(query) };
   runIsLive = !!live;
@@ -121,34 +131,49 @@ async function run({ live = null } = {}) {
     showError(e); afterRun(); return;
   }
   hideBusy(); setRunning(false);
-  const total = Math.round(performance.now() - t0);
+  showResult(res, { text, config: fm.config, v, live: !!live, optionsNote, total: Math.round(performance.now() - t0) });
+  afterRun();
+}
+
+/** A run's answer on the map and in the tabs, the status line and the editor. `v`: the view it ran for; `total`: ms. */
+function showResult(res, { text, config, v, live, optionsNote, total }) {
   setLast(res);
   const keepView = !live && linkViewLoad === queryLoads;
   if (!live) linkViewLoad = null;
-  const notes = [...res.notes];
-  if (optionsNote) notes.push(optionsNote);
-  if (keepView && linkViewNote) notes.push(linkViewNote);
-  const usesView = lastRun.bbox || lastRun.center;
-  const outside = usesView && v.bbox && !viewCovered(v.bbox);
-  const n = res.elements.length;
-  const drawn = draw(res.elements, fm.config, { fit: !live && !keepView, rerun: !!live });
-  const ignored = FM_IGNORED.filter(k => fm.config && k in fm.config);
-  if (ignored.length) notes.push(`Front matter ${ignored.join(", ")} ignored.`);
-  const nOut = res.elements.filter(e => outsideCoverage(e) === true).length;
-  if (nOut) notes.unshift(`${nOut} of ${n} results are outside the outlined area and may be incomplete (dimmed). Load this area adds the rest.`);
-  else if (outside) notes.unshift("Part of the view is outside the outlined area. Results there may be missing. Load this area adds it.");
-  const st = setStatus(`${n.toLocaleString()} element${n === 1 ? "" : "s"}` + (nOut ? ` (${nOut.toLocaleString()} dimmed)` : "") +
-            ` · ${res.ms} ms (${total} ms total)` +
-            (drawn.skipped ? ` · ${drawn.skipped.toLocaleString()} not on the map` : "") +
-            (live ? " · re-run" : ""), nOut ? "" : "ok");
-  if ((outside || nOut) && info && info.canLoad) addLoadButton(st, v.bbox);
-  showData(res); showTable(res); showNotes(notes, res.expanded);
-  if (!live) {
-    if (n && !drawn.count) showTab("table");
-    else if (drawn.count) showTab("map");
+  const n = res.elements.length, dimmed = res.elements.filter(e => outsideCoverage(e) === true).length;
+  const outside = (lastRun.bbox || lastRun.center) && v.bbox && !viewCovered(v.bbox);
+  const drawn = draw(res.elements, config, { fit: !live && !keepView, rerun: live });
+  dropPick();                              // it was a set of an earlier run
+  const addOut = n ? null : missingOut(outline(text)), current = text === cm.getValue();
+  const status = statusText(n, res.ms, { total, dimmed, skipped: drawn.skipped, live, noOut: !!addOut });
+  const cls = dimmed || addOut ? "" : "ok", st = setStatus(status, cls);
+  keepResultStatus(status, cls);
+  if (current) showSetCounts(res.sets, null, setActions(res.run, v), res.hints);
+  if ((outside || dimmed) && info?.canLoad) addLoadButton(st, v.bbox);
+  if (drawn.noGeometry && !live) addGeometryButton(st);
+  if (addOut && current) {
+    st.appendChild(button("Add out geom", () => { cm.view.dispatch({ changes: addOut }); run(); }, "Print every result with its geometry"));
   }
-  afterRun();
+  showData(res); showTable(res);
+  const ignored = FM_IGNORED.filter(k => config && k in config);
+  showNotes([
+    dimmed ? `${dimmed} of ${n} results are outside the outlined area and may be incomplete (dimmed). Load this area adds the rest.`
+      : outside ? "Part of the view is outside the outlined area. Results there may be missing. Load this area adds it." : null,
+    ...res.notes, optionsNote, keepView ? linkViewNote : null,
+    ignored.length ? `Front matter ${ignored.join(", ")} ignored.` : null,
+  ].filter(Boolean), res.expanded);
+  if (live) return;
+  if (drawn.count) showTab("map");
+  else if (n) showTab("table");
 }
+function statusText(n, ms, { total, dimmed, skipped, live, noOut }) {
+  return (noOut ? "Nothing printed: the query has no out" : `${n.toLocaleString()} element${n === 1 ? "" : "s"}`) +
+    (dimmed ? ` (${dimmed.toLocaleString()} dimmed)` : "") +
+    ` · ${ms} ms (${total} ms total)` +
+    (skipped ? ` · ${skipped.toLocaleString()} not on the map` : "") +
+    (live ? " · re-run" : "");
+}
+
 /** After a run: what the page asked for meanwhile. A Run's own view counts as done, so zoom to data doesn't re-run it. */
 function afterRun() {
   if (!runIsLive) liveDone = liveKey(liveView());
@@ -200,53 +225,47 @@ async function reopenAfterStop(seconds) {
   await openLibrary(info.id, info.name);
   setStatus(stopped);
 }
+/** For results printed without geometry (`out;` on ways: their nodes aren't printed): a button that makes the
+ *  query's last `out` print it (`out geom`) and runs again. */
+function addGeometryButton(el) {
+  const text = cm.getValue(), o = outline(text);
+  const out = o.statements.filter(s => s.kind === "out" && s.depth === 0 && !s.st.geom && !s.st.count).at(-1);
+  if (!out) return;
+  const m = /\bout\b/.exec(text.slice(out.at, out.end));
+  if (!m) return;
+  const at = out.at + m.index + m[0].length;
+  el.appendChild(button("Use out geom", () => { cm.view.dispatch({ changes: { from: at, to: at, insert: " geom" } }); run(); },
+    "Print each result with its geometry, so it can be drawn"));
+}
 function addLoadButton(el, bbox) {
   const b = document.createElement("button"); b.textContent = "Load this area"; b.style.marginLeft = "6px";
   b.onclick = () => loadArea(bbox); el.appendChild(b);
 }
 
-const OUT_META = /\bout(\s+(?:\w+\s+)*)meta\b/;             // test with this; replace all with a global copy
 /** An error in the status line and the Notes tab, which comes to the front (a re-run on pan's too: the results are gone). */
 function showError(e) {
   rmap.clearResults();
-  const prefix = e.kind === "unsupported" ? "" : e.kind === "syntax" ? "Syntax error: "
+  dropPick();
+  const x = e.extra;                       // the counts up to the statement that failed, if it got that far
+  showSetCounts(x?.sets, x?.failure, x && setActions(x.run, lastView), x?.hints);
+  const text = cm.getValue(), wrong = ["syntax", "unsupported"].includes(e.kind) && outline(text).error;
+  const help = wrong ? helpFor(wrong, text) : {};        // the editor's plain words and fixes, where it has some
+  const prefix = help.message || e.kind === "unsupported" ? "" : e.kind === "syntax" ? "Syntax error: "
     : e.kind === "incomplete" ? "Incomplete data: " : "Error: ";
-  const st = setStatus(prefix + e.message, "err");
+  const message = prefix + (help.message ?? e.message);
+  const st = setStatus(message, "err");
   const box = document.getElementById("notes");
-  box.innerHTML = `<div class="note err">${esc(prefix + e.message)}</div>`;
+  box.innerHTML = `<div class="note err">${esc(message)}</div>`;
   if (e.kind === "incomplete" && e.extra?.bbox) {           // outline what to load, and offer it
     const [w, s, ea, n] = e.extra.bbox;
     rmap.setBox("incomplete", [s, w, n, ea]);
     if (info?.canLoad) { addLoadButton(st, [s, w, n, ea]); addLoadButton(box.firstChild, [s, w, n, ea]); }
-  } else if (!info) addLoadButton(st, lastView?.bbox);
+  } else if (!info && !wrong) addLoadButton(st, lastView?.bbox);
   const note = box.firstChild;
-  if (e.kind === "unsupported" && OUT_META.test(cm.getValue()))      // JOSM-style queries: the tags and geometry still work
-    note.appendChild(button("Use out body instead", () => { const kept = appliedOptions?.replace(/^\d+/, ""); cm.setValue(cm.getValue().replace(new RegExp(OUT_META.source, "g"), "out$1body")); if (kept) appliedOptions = queryLoads + kept; run(); },
-                            "The same objects without version and user"));
-  if (e.kind === "unsupported")
-    box.insertAdjacentHTML("beforeend", '<div class="note info">Bypass has the current map only, without metadata ' +
-      '(<code>out meta</code>, <code>user</code>, <code>uid</code>, <code>newer</code>, <code>changed</code>) or history ' +
-      '(<code>[date:]</code>, <code>[diff:]</code>, <code>[adiff:]</code>).</div>');
+  const fixes = note.appendChild(document.createElement("div"));
+  for (const a of help.actions ?? []) fixes.appendChild(button(a.name, () => { a.apply(cm.view); run(); }));
   badge(1);
   showTab("notes");
 }
 
-/** A note added after a run (e.g. the front matter's style failing to load once the results are drawn). */
-function addNote(text) {
-  const box = document.getElementById("notes");
-  if ([...box.querySelectorAll(".note")].some(n => n.textContent === text)) return;
-  if (box.querySelector(".empty")) box.innerHTML = "";
-  box.insertAdjacentHTML("beforeend", `<div class="note">${esc(text)}</div>`);
-  badge(box.querySelectorAll(".note").length);
-}
-function badge(n) { const b = document.getElementById("nbadge"); b.hidden = !n; b.textContent = n; }
-function showNotes(notes, expanded) {
-  const box = document.getElementById("notes");
-  let h = "";
-  for (const t of notes || []) h += `<div class="note">${esc(t)}</div>`;
-  if (expanded) h += `<div class="note info">Expanded query:<pre>${esc(expanded.replace(/^\s*\n/, ""))}</pre></div>`;
-  box.innerHTML = h || '<div class="empty">No notes.</div>';
-  badge((notes || []).length);
-}
-
-export { addNote, keepLinkView, lastView, noteView, run, runBtn, running };
+export { keepLinkView, lastView, noteView, run, runBtn, running, usesView };

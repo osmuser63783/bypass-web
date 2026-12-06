@@ -113,6 +113,7 @@ body[data-splitting="rows"], body[data-splitting="rows"] * { cursor: row-resize 
 @media (pointer: coarse) { #split { width: 17px; margin-right: -9px; } #split::after { left: 7px; } }
 #left { display: flex; flex-direction: column; border-right: 1px solid var(--border); min-width: 0; min-height: 0; }
 #toolbar { display: flex; gap: 8px; align-items: center; padding: 8px 10px; border-bottom: 1px solid var(--border); background: var(--panel); flex-wrap: wrap; }
+#toolbar #examples { min-width: 0; max-width: 100%; }
 #toolbar label { color: var(--muted); font-size: 12.5px; display: flex; gap: 4px; align-items: center; }
 #editor { flex: 1; min-height: 0; overflow: hidden; }
 /* CodeMirror 6 (app/editor.js); #editor outranks its own theme's selectors */
@@ -123,6 +124,47 @@ body[data-splitting="rows"], body[data-splitting="rows"] * { cursor: row-resize 
 #editor .cm-content { caret-color: var(--text); }
 #editor .cm-cursor { border-left-color: var(--text); }
 #editor .cm-selectionBackground { background: color-mix(in srgb, var(--accent) 28%, transparent); }
+/* each statement's result set after a run (editor.js SetCountsWidget) */
+#editor .cm-setcounts { margin-left: 10px; color: var(--muted); font: 11.5px/1 system-ui, sans-serif; white-space: nowrap; }
+#editor .cm-setcount { font: inherit; color: var(--muted); background: transparent; border-radius: 9px; padding: 1px 7px; margin-left: 4px; }
+#editor .cm-setcount.empty { color: var(--warn); }
+#editor .cm-setcount.failed { color: var(--warn); border: 1px dashed var(--warn); cursor: help; }
+#editor .cm-setcount.hint { color: var(--accent); border-style: dashed; border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
+#editor .cm-setcount.hint:disabled { opacity: 1; cursor: help; }
+#editor .cm-sets-stale .cm-setcounts { opacity: .45; }
+#editor .cm-unused { opacity: .45; }
+#editor .cm-reads { background: color-mix(in srgb, var(--accent) 22%, transparent); border-radius: 2px; }
+#editor .cm-reads-empty { background: color-mix(in srgb, var(--warn) 25%, transparent); }
+#editor .cm-source { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+#editor .cm-unused-note { margin-left: 10px; color: var(--muted); font: italic 11.5px/1 system-ui, sans-serif; white-space: nowrap; cursor: help; }
+#editor .cm-empty-note { color: var(--warn); }
+#editor .cm-unused-note .cm-setcount { font-style: normal; cursor: pointer; }
+#editor .cm-sets-live .cm-pick:hover { text-decoration: underline dotted; text-underline-offset: 3px; cursor: pointer; }
+#editor .cm-picked { background: color-mix(in srgb, #f59e0b 30%, transparent); border-radius: 2px; }
+#editor .cm-type { display: inline-block; box-sizing: border-box; width: 8px; height: 8px; margin-right: 4px; vertical-align: 0; }
+#editor .cm-type.t-node { border-radius: 50%; background: #c2410c; }
+#editor .cm-type.t-way { height: 2px; width: 10px; background: #2563eb; vertical-align: 3px; }
+#editor .cm-type.t-relation { border: 1.5px solid #7c3aed; transform: rotate(45deg) scale(.85); }
+#editor .cm-type.t-area { border: 2px solid #0f766e; background: color-mix(in srgb, #0f766e 18%, transparent); }
+#editor .cm-type.t-derived { border: 1.5px dashed currentColor; }
+/* completion and error tooltips (app/assist.js), in the page's colours */
+#editor .cm-tooltip { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 6px;
+  box-shadow: 0 4px 14px rgba(0,0,0,.14); font: 12.5px/1.45 system-ui, sans-serif; }
+#editor .cm-tooltip-autocomplete > ul { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; max-height: 16em; }
+#editor .cm-tooltip-autocomplete > ul > li[aria-selected] { background: var(--accent); color: var(--accent-text); }
+#editor .cm-completionDetail { color: var(--muted); font: 12px system-ui, sans-serif; margin-left: 1em; font-style: normal; }
+#editor .cm-tooltip-autocomplete > ul > li[aria-selected] .cm-completionDetail { color: inherit; }
+#editor .cm-diagnostic-error { border-left-color: var(--warn); }
+#editor .cm-tooltip-lint { max-width: min(460px, calc(100vw - 24px)); }
+#editor .cm-diagnosticAction { font: inherit; background: var(--accent); color: var(--accent-text); border: 0; border-radius: 4px; padding: 2px 8px; margin: 4px 6px 0 0; }
+#editor .cm-lintRange-error { background-image: none; text-decoration: wavy underline var(--warn); text-underline-offset: 3px; }
+.setpop { position: fixed; z-index: 50; max-width: min(420px, calc(100vw - 12px)); padding: 7px 10px; background: var(--panel);
+  color: var(--text); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 4px 14px rgba(0,0,0,.14);
+  font-size: 12.5px; line-height: 1.45; pointer-events: none; }
+.setpop b { color: var(--muted); font-weight: 600; }
+.setpop .muted { color: var(--muted); }
+.setpop .part { margin-top: 7px; }
+@media (hover: hover) { #editor .cm-setcount:hover { color: var(--accent); border-color: var(--accent); } }
 @media (pointer: coarse) { #editor .cm-scroller { font-size: 16px; line-height: 1.45; } }   /* iOS zooms into smaller text */
 .cm-keyword { color: var(--kw); } .cm-string { color: var(--str); } .cm-number { color: var(--num); }
 .cm-comment { color: var(--cmt); font-style: italic; } .cm-operator { color: var(--op); } .cm-variable-2 { color: var(--accent); }
@@ -189,7 +231,7 @@ body[data-splitting="rows"], body[data-splitting="rows"] * { cursor: row-resize 
 .ol-search-out[hidden] { display: none; }
 .maplibregl-ctrl-group.ol-search .ol-search-out button { display: block; width: 100%; height: auto; padding: 5px 8px; border: 0; border-radius: 0;
   text-align: left; font-size: 13px; background: none; color: inherit; transform: none; box-shadow: none; }
-.maplibregl-ctrl-group.ol-search .ol-search-out button:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.maplibregl-ctrl-group.ol-search .ol-search-out button:is(:hover, :focus-visible) { outline: none; background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .ol-search-out button span { margin-left: 6px; color: var(--muted); font-size: 12px; }
 .ol-search-out button small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
 .ol-search-msg { padding: 5px 8px; color: var(--muted); font-size: 12.5px; }
@@ -508,7 +550,6 @@ header { min-width: 0; overflow: hidden; }
       <li><strong>Place names</strong> (<code>{{geocodeArea:…}}</code> and the like) are looked up in the saved data using a crude set of rules, not on Nominatim. For a name that several places inside the saved data share, the results may differ. The Notes tab says which place was used.</li>
       <li><strong>Overpass's own mistakes aren't copied:</strong> in a few rare cases Overpass gets an answer wrong. Bypass follows Overpass's documented rules there, so its answer differs and is the right one.</li>
       <li><strong>Right on a border:</strong> a point within about a centimetre of an area's boundary can land on the other side.</li>
-      <li><strong>Very broad queries:</strong> a search whose only condition is a calculation (<code>if:</code>) or "not equal to" would have to read everything, which Overpass does slowly. Bypass stops with "Filters too weak": add a tag or an area to narrow it.</li>
       <li><strong>Error messages</strong> for broken queries are the same as Overpass's, apart from a handful worded more plainly.</li>
     </ul>
     <h3>Privacy</h3>

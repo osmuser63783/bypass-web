@@ -5,7 +5,8 @@
 import { Unsupported } from './errors.js';
 import { BELOW_32, NUMBER, checkOperands, decodeEscapes, parseExpr, strtod } from './expr.js';
 
-function tokenize(src) {
+/** The query's tokens: { t: 'p' | 'str' | 'num' | 'id', v, at, end }, comments and blanks left out. */
+export function tokenize(src) {
   const toks = [];
   const re = /\s+|\/\/[^\n]*|"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|(-?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)|([A-Za-z_][A-Za-z0-9_]*)|(->|::|!=|!~|==|<=|>=|&&|\|\||~|=|[()\[\];,.:!<>{}+\-*\/%?|&^])/y;
   // ql.py string(): a backslash keeps the next character (\n and \t are newline and tab)
@@ -198,9 +199,10 @@ function parseSettings(src) {
       i += m[0].length;
     }
   };
+  const thrownAt = (e, at) => Object.assign(e, { at });      // where it is, for the editor
   const expectChar = (c) => {
     skip();
-    if (src[i] !== c) throw new SyntaxError(`parse error: '${c}' expected - '${src.slice(i).match(FOUND)?.[0] ?? ''}' found.`);
+    if (src[i] !== c) throw thrownAt(new SyntaxError(`parse error: '${c}' expected - '${src.slice(i).match(FOUND)?.[0] ?? ''}' found.`), i);
     i++;
   };
   skip();
@@ -209,11 +211,11 @@ function parseSettings(src) {
     i++; skip();
     const m = /^[A-Za-z_][A-Za-z0-9_]*/.exec(src.slice(i));
     if (!m) throw new SyntaxError('expected a setting name');
-    const name = m[0];
+    const name = m[0], nameAt = i;
     i += name.length;
     expectChar(':');
-    if (name in UNSUPPORTED_SETTINGS) throw new Unsupported(`[${name}:…]: ${UNSUPPORTED_SETTINGS[name]}`);
-    if (!['out', 'timeout', 'maxsize', 'bbox'].includes(name)) throw new SyntaxError(`static error: Unknown attribute "${name}" in element "osm-script".`);
+    if (name in UNSUPPORTED_SETTINGS) throw thrownAt(new Unsupported(`[${name}:…]: ${UNSUPPORTED_SETTINGS[name]}`), nameAt);
+    if (!['out', 'timeout', 'maxsize', 'bbox'].includes(name)) throw thrownAt(new SyntaxError(`static error: Unknown attribute "${name}" in element "osm-script".`), nameAt);
     if (name === 'bbox') {
       const j = settingEnd(src, i);
       const vals = src.slice(i, j).split(',').map(v => Number(v.trim()));
@@ -303,12 +305,17 @@ export function parse(src) {
   let i = 0;
   let depth = 0;                       // Overpass's nesting depth (MAX_DEPTH)
   let lineAt = [0, 1];                 // (position, its line) of the last statement, for statement()
+  let seq = 0;                         // statements in the order they start (seq), the same after Turbo shortcuts
+  /** Where something is in `src`, set on statements and filters (not enumerable, as `line`): the editor's spans. */
+  const span = (x, at, end) => Object.defineProperties(x, { at: { value: at }, end: { value: end } });
+  /** A statement's `;` (or a block's end), then its span from `at` to there. */
+  const endWithSpan = (st) => { endStatement(st); span(st, st.at, rest + toks[i - 1].end); };
   const peek = (k = 0) => toks[i + k];
   const isP = (v, k = 0) => peek(k)?.t === 'p' && peek(k).v === v;
   const isId = (v, k = 0) => peek(k)?.t === 'id' && peek(k).v === v;
   const found = () => { const t = peek() ?? toks.at(-1); return t ? body.slice(t.at, t.end) : ''; };
   const expect = (v) => { if (!isP(v)) throw new SyntaxError(`parse error: '${v}' expected - '${found()}' found.`); i++; };
-  const word = () => { const t = toks[i++]; if (!t || t.t === 'p') throw new SyntaxError(`expected a value near token ${i}`); return t.v; };
+  const word = () => { const t = toks[i]; if (!t || t.t === 'p') throw new SyntaxError(`expected a value near token ${i + 1}`); i++; return t.v; };
   const num = () => {
     const neg = isP('-') ? (i++, -1) : 1;
     if (isP('.') && peek(1)?.t === 'num' && peek(1).at === peek().end && /^\d/.test(peek(1).v)) { i++; return neg * Number('.' + word()); }
@@ -351,7 +358,7 @@ export function parse(src) {
     const out = [];
     while (i < toks.length && !isP(')') && !isP('}')) {
       const st = statement();
-      endStatement(st);
+      endWithSpan(st);
       out.push(st);
     }
     return out;
@@ -366,7 +373,7 @@ export function parse(src) {
     while (!isP(close)) {
       if (!peek()) { depth -= levels; return out; }
       const st = statement();
-      endStatement(st);
+      endWithSpan(st);
       out.push(st);
     }
     depth -= levels;
@@ -506,8 +513,9 @@ export function parse(src) {
     let line = lineAt[1];
     for (let j = src.indexOf('\n', lineAt[0]); j !== -1 && j < at; j = src.indexOf('\n', j + 1)) line++;
     lineAt = [at, line];
+    const n = seq++;                               // before its body: a block counts before its statements
     const st = statementBody();
-    Object.defineProperty(st, 'line', { value: line, enumerable: false });
+    Object.defineProperties(st, { line: { value: line }, seq: { value: n }, at: { value: at, configurable: true } });
     return st;
   }
   function statementBody() {
@@ -557,7 +565,7 @@ export function parse(src) {
       depth += 2;
       const st = statement();
       depth -= 2;
-      endStatement(st);
+      endWithSpan(st);
       items.push({ sign, st });
       sign = '+';
     }
@@ -677,9 +685,11 @@ export function parse(src) {
     }
     const q = { kind: 'query', types, typeName: type, filters: [], inputs: [] };
     while (isP('[') || isP('(') || isP('.')) {
+      const before = q.filters.length, at = rest + peek().at;
       if (isP('.')) { i++; q.inputs.push(setName()); }
       else if (isP('[')) tagFilter(q);
       else parenFilter(q);
+      for (const f of q.filters.slice(before)) span(f, at, rest + toks[i - 1].end);
     }
     if (type === 'derived' && q.filters.some(f => f.kind === 'ids')) {
       throw new SyntaxError('static error: For the attribute "type" of the element "id-query" the only allowed values are "node", "way", "relation", or "area".');
@@ -896,7 +906,13 @@ export function parse(src) {
     q.filters.push({ kind: 'waycount', wc: w, set, lo, hi });
   }
 
-  const prog = statements();
-  if (i < toks.length) throw new SyntaxError(`unexpected '${peek().v}' near token ${i}`);
+  let prog;
+  try {
+    prog = statements();
+    if (i < toks.length) throw new SyntaxError(`unexpected '${peek().v}' near token ${i}`);
+  } catch (e) {                        // where it went wrong, for the editor: the token the parser was at
+    if (e && typeof e === 'object' && e.at === undefined) e.at = rest + (toks[i]?.at ?? body.length);   // past the end: there
+    throw e;
+  }
   return { settings, statements: prog };
 }

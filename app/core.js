@@ -48,7 +48,7 @@ function withClient(u) {
 const LS_PREFIX = "bypass.";
 const LS = { get(k, d) { try { const v = localStorage.getItem(LS_PREFIX + k); return v === null ? d : v; } catch (e) { return d; } },
              set(k, v) { try { localStorage.setItem(LS_PREFIX + k, v); } catch (e) {} } };
-const DEFAULT_QUERY = '// Ctrl/Cmd+Enter runs the query; Examples has more\n[out:json];\nnwr[shop][!opening_hours]({{bbox}});\nout center;';
+const DEFAULT_QUERY = '// Ctrl/Cmd+Enter runs the query; Examples has more\n// After a run, click any part of the query to see it on the map\n[out:json];\nnwr[shop][!opening_hours]({{bbox}});\nout center;';
 const MAP_LIMIT = 200000;              // elements drawn on the map at most (MapLibre copes; the browser tab is the limit)
 const TABLE_PAGE = 100;                // rows on one page of the Table tab
 const TABLE_COLS = 30;                 // tag columns shown at first, the most common ones (a button shows all)
@@ -133,6 +133,9 @@ function fmtBytes(n) {
 const fmtDate = ms => ms > 0 ? new Date(ms).toISOString().slice(0, 16).replace("T", " ") + " UTC" : "no date";
 const fmtDay = ms => ms > 0 ? new Date(ms).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" }) : null;
 const srcLabel = s => s.kind === "url" ? new URL(s.url).host + " · " + new URL(s.url).pathname.split("/").pop() : "file " + s.name;
+// Touch screens: share sheets, map-app links and no JOSM button (results.js, share.js); no focus on a new query
+const TOUCH = matchMedia("(pointer: coarse)").matches;
+const CAN_HOVER = matchMedia("(hover: hover)").matches;    // without it, a tap shows what hovering would
 
-export { $, ANALYTICS_TOKEN, button, call, DEFAULT_QUERY, DEFAULT_SOURCE, esc, flash, fmtBytes, fmtDate, fmtDay,
-  JOSM_LIMIT, LS, MAP_LIMIT, restartWorker, setStatus, shownUrl, srcLabel, TABLE_COLS, TABLE_FILTER_MS, TABLE_PAGE, withClient, worker };
+export { $, ANALYTICS_TOKEN, button, call, CAN_HOVER, DEFAULT_QUERY, DEFAULT_SOURCE, esc, flash, fmtBytes, fmtDate, fmtDay,
+  JOSM_LIMIT, LS, MAP_LIMIT, restartWorker, setStatus, shownUrl, srcLabel, TABLE_COLS, TABLE_FILTER_MS, TABLE_PAGE, TOUCH, withClient, worker };

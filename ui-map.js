@@ -4,6 +4,7 @@
 // An ES module importing MapLibre GL 6 (ESM only); it exports ResultMap, toGeoJSON, splitFrontMatter and the rest.
 // The same file as browser/ui-map.js (the browser version); tests/test_server.py checks they match.
 import * as maplibregl from "./vendor/maplibre-gl-6.18.0/maplibre-gl.mjs";
+import { PLACE_MAX_ZOOM, PlaceSearch } from "./place-search.js";
 
 const BASEMAPS = {                                  // in the menu's order, the default first
   bright: { label: "Bright (vector)", style: "https://tiles.openfreemap.org/styles/bright" },
@@ -102,7 +103,7 @@ function toGeoJSON(els, { dim = () => false, showUntagged = false, max = Infinit
   for (const e of els) if (e.type === "node" && e.lat !== undefined) nodes.set(e.id, [e.lon, e.lat]);
   for (const e of els) if (e.type === "way" && e.nodes) for (const n of e.nodes) inWay.add(n);
   const features = [];
-  let count = 0, skipped = 0;
+  let count = 0, skipped = 0, noGeometry = 0;      // skipped: not drawn, for the limit or for lack of geometry
   for (const [i, e] of els.entries()) {
     if (e.type === "count") continue;
     if (count >= max) { skipped++; continue; }
@@ -111,7 +112,7 @@ function toGeoJSON(els, { dim = () => false, showUntagged = false, max = Infinit
     const geoms = [];
     if (e.geometry && !Array.isArray(e.geometry) && e.geometry.type) geoms.push(derivedGeometry(e));   // make/convert output
     else if (e.type === "node") {
-      if (e.lat === undefined) { skipped++; continue; }
+      if (e.lat === undefined) { skipped++; noGeometry++; continue; }
       if (!tagged && inWay.has(e.id) && !showUntagged) continue;
       geoms.push({ type: "Point", coordinates: [e.lon, e.lat] });
     } else if (e.type === "way") {
@@ -137,14 +138,14 @@ function toGeoJSON(els, { dim = () => false, showUntagged = false, max = Infinit
         geoms.push({ type: "Polygon", coordinates: [[[b.minlon, b.minlat], [b.maxlon, b.minlat], [b.maxlon, b.maxlat], [b.minlon, b.maxlat], [b.minlon, b.minlat]]] });
       } else if (e.lat !== undefined) geoms.push({ type: "Point", coordinates: [e.lon, e.lat] });
     }
-    if (!geoms.length) { skipped++; continue; }
+    if (!geoms.length) { skipped++; noGeometry++; continue; }
     for (const g of geoms) {
       const kind = /Point/.test(g.type) ? "point" : /Polygon/.test(g.type) ? "area" : "line";
       features.push({ type: "Feature", id: features.length, geometry: g, properties: Object.assign({ "@geometry": kind }, props) });
     }
     count++;
   }
-  return { fc: { type: "FeatureCollection", features }, count, skipped };
+  return { fc: { type: "FeatureCollection", features }, count, skipped, noGeometry };
 }
 
 // ---- YAML front matter (Overpass Ultra)
@@ -248,6 +249,33 @@ const DEFAULT_LAYERS = [
              "circle-stroke-color": colour, "circle-stroke-width": 2, "circle-stroke-opacity": ["case", ["get", "@dim"], 0.5, 0.9] } },
 ];
 const SEL_COLOUR = "#f59e0b";
+// ---- a set or element picked in the editor, drawn over the results: a veil dims everything under it, the pick is
+// drawn in the selection colour on top. An area is drawn by the outline of the way or relation it was made from,
+// as a search region (a thick outline, a faint inside), unlike results and unlike the saved areas' outlines (the open
+// area: solid, shaded outside; the others: dashed purple).
+const AREA_COLOUR = "#0f766e";
+const VEIL = { light: "#ffffff", dark: "#000000", opacity: 0.5 };
+const PICK_LAYERS = [
+  { id: OWN + "pick-veil", type: "fill", source: OWN + "veil", paint: { "fill-color": VEIL.light, "fill-opacity": VEIL.opacity, "fill-antialias": false } },
+  // around's search region (app/around.js): flat boxes that overlap, as an extrusion because MapLibre draws each pixel of
+  // a see-through one once (a fill or a thick line gets darker wherever it overlaps itself)
+  { id: OWN + "pick-around-fill", type: "fill-extrusion", source: OWN + "pickaround",
+    paint: { "fill-extrusion-color": AREA_COLOUR, "fill-extrusion-opacity": 0.18, "fill-extrusion-height": 0 } },
+  { id: OWN + "pick-around-line", type: "line", source: OWN + "pickaroundline", layout: { "line-join": "round", "line-cap": "round" },
+    paint: { "line-color": AREA_COLOUR, "line-width": 1.5 } },
+  { id: OWN + "pick-area-fill", type: "fill", source: OWN + "pick", filter: ["all", ["get", "@outline"], ["==", ["get", "@geometry"], "area"]],
+    paint: { "fill-color": AREA_COLOUR, "fill-opacity": 0.12 } },
+  { id: OWN + "pick-area-line", type: "line", source: OWN + "pick", filter: ["all", ["get", "@outline"], ["!=", ["get", "@geometry"], "point"]],
+    layout: { "line-join": "round" }, paint: { "line-color": AREA_COLOUR, "line-width": ["case", ["get", "@source"], 2, 4], "line-opacity": 0.9 } },
+  { id: OWN + "pick-fill", type: "fill", source: OWN + "pick", filter: ["all", ["!", ["get", "@outline"]], ["==", ["get", "@geometry"], "area"]],
+    paint: { "fill-color": SEL_COLOUR, "fill-opacity": 0.3 } },
+  { id: OWN + "pick-line", type: "line", source: OWN + "pick", filter: ["all", ["!", ["get", "@outline"]], ["!=", ["get", "@geometry"], "point"]],
+    layout: { "line-join": "round", "line-cap": "round" },
+    paint: { "line-color": SEL_COLOUR, "line-width": ["interpolate", ["linear"], ["zoom"], 10, 2.5, 16, 5] } },
+  { id: OWN + "pick-point", type: "circle", source: OWN + "pick", filter: ["==", ["get", "@geometry"], "point"],
+    paint: { "circle-color": ["case", ["get", "@outline"], AREA_COLOUR, SEL_COLOUR], "circle-radius": ["interpolate", ["linear"], ["zoom"], 10, 4, 16, 7],
+             "circle-stroke-color": "#ffffff", "circle-stroke-width": 1.5 } },
+];
 // the selected result's halo, under the result layers (a 3D building hides it: its own colour changes instead)
 const SELECT_LAYERS = [
   { id: OWN + "sel-line", type: "line", source: OWN + "sel", filter: ["!=", ["geometry-type"], "Point"], paint: { "line-color": SEL_COLOUR, "line-width": 6, "line-opacity": 0.75 } },
@@ -315,9 +343,12 @@ function luminance([r, g, b]) {
   return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
 }
 /** Solid halos for a dark basemap's text labels (the style's own layers, not the page's). */
+const basemapBackground = (layers) => parseColour(layers.find(l => l.type === "background" && !l.id.startsWith(OWN))?.paint?.["background-color"]);
+/** Whether the basemap's ground is dark (its background layer's colour). */
+function darkBasemap(map) { const bg = basemapBackground(map.getStyle().layers); return !!bg && luminance(bg) < DARK_BACKGROUND; }
 function legibleDarkLabels(map) {
   const layers = map.getStyle().layers;
-  const bg = parseColour(layers.find(l => l.type === "background" && !l.id.startsWith(OWN))?.paint?.["background-color"]);
+  const bg = basemapBackground(layers);
   if (!bg || luminance(bg) >= DARK_BACKGROUND) return;
   for (const l of layers) {
     if (l.type !== "symbol" || l.id.startsWith(OWN) || l.layout?.["text-field"] === undefined) continue;
@@ -410,6 +441,14 @@ class SafeAttribution {
 
 // ---- coverage geometry
 const WORLD_RING = [[-180, -85], [180, -85], [180, 85], [-180, 85], [-180, -85]];
+/** [s, w, n, e] around GeoJSON features, or null when they have no coordinates. */
+function featuresBounds(features) {
+  let s = 90, w = 180, n = -90, e = -180;
+  const walk = (c) => { if (typeof c[0] === "number") { w = Math.min(w, c[0]); e = Math.max(e, c[0]); s = Math.min(s, c[1]); n = Math.max(n, c[1]); } else c.forEach(walk); };
+  const geometry = (g) => { if (g.geometries) g.geometries.forEach(geometry); else if (g.coordinates?.length) walk(g.coordinates); };
+  for (const f of features) geometry(f.geometry);
+  return s <= n ? [s, w, n, e] : null;
+}
 /** A point on a ring's first edge (not a vertex, so rings that only touch at corners don't count it as inside). */
 function edgeMidpoint(r) { return [(r[0][0] + r[1][0]) / 2, (r[0][1] + r[1][1]) / 2]; }
 /** Even-odd point-in-ring test, [lon, lat]. */
@@ -422,59 +461,8 @@ function insideRing([x, y], ring) {
   return inside;
 }
 
-// ---- finding a place by name: a box on the map. The page looks the name up in its own data, as its geocode
-// shortcuts do (`find(name)` → [{ name, kind, bbox: [s, w, n, e] }], best first); one hit is shown at once,
-// several are listed to pick from.
-const PLACE_REGIONS = 2;                 // regions under a place search hit: the two largest that differ ("Tasmania, Australia")
-const PLACE_MAX_ZOOM = 16;               // a place that is a point (or tiny) is shown at this zoom
-const PLACE_POINT_ZOOM = { city: 12, town: 13, municipality: 13, borough: 14, suburb: 14, village: 14, quarter: 15,
-  neighbourhood: 15, hamlet: 15 };        // a place mapped only as a point, by its place=*
-class PlaceSearch {
-  constructor(find, where, go) { this.find = find; this.where = where; this.go = go; }
-  onAdd() {
-    const el = this.el = document.createElement("div");
-    el.className = "maplibregl-ctrl maplibregl-ctrl-group ol-search";
-    el.innerHTML = '<form role="search"><input type="search" placeholder="Find a place" aria-label="Find a place by name" ' +
-      'autocomplete="off" spellcheck="false" enterkeyhint="search"></form><div class="ol-search-out" hidden></div>';
-    const form = el.querySelector("form"), input = el.querySelector("input"), out = el.querySelector(".ol-search-out");
-    const close = () => { out.hidden = true; out.replaceChildren(); };
-    const say = (text) => { out.replaceChildren(Object.assign(document.createElement("div"), { className: "ol-search-msg", textContent: text })); out.hidden = false; };
-    form.onsubmit = async (ev) => {
-      ev.preventDefault();
-      const name = input.value.trim();
-      if (!name) { close(); return; }
-      say("Looking…");
-      let hits;
-      try { hits = await this.find(name); } catch (e) { say(e.message); return; }
-      if (input.value.trim() !== name) return;            // typed on meanwhile
-      // a place node inside an area of the same name is that place twice: the area is kept
-      const point = ([s, w, n, e]) => s === n && w === e;
-      hits = hits.filter(h => !point(h.bbox) || !hits.some(o => o.name === h.name && !point(o.bbox) &&
-        o.bbox[0] <= h.bbox[0] && o.bbox[1] <= h.bbox[1] && h.bbox[2] <= o.bbox[2] && h.bbox[3] <= o.bbox[3]));
-      if (!hits.length) { say(`No place called “${name}” ${this.where}.`); return; }
-      if (hits.length === 1) { close(); this.go(hits[0]); return; }
-      // under each hit, the regions that tell it from the others: not those all share, nor its own name
-      const shared = new Set((hits[0].regions ?? []).filter(r => hits.every(h => h.regions?.includes(r))));
-      out.replaceChildren(...hits.map(h => {
-        const b = document.createElement("button");
-        b.type = "button";
-        b.append(h.name, Object.assign(document.createElement("span"), { textContent: h.kind }));
-        const where = (h.regions ?? []).filter(r => !shared.has(r) && r !== h.name).slice(0, PLACE_REGIONS).reverse();
-        if (where.length) b.append(Object.assign(document.createElement("small"), { textContent: where.join(", ") }));
-        b.onclick = () => { close(); this.go(h); };
-        return b;
-      }));
-      out.hidden = false;
-    };
-    input.addEventListener("input", () => { if (!input.value) close(); });
-    input.addEventListener("keydown", (ev) => { if (ev.key === "Escape") { close(); input.blur(); } });
-    return el;
-  }
-  onRemove() { this.el.remove(); }
-}
-
 class ResultMap {
-  /** `placeSearch`: { find, where } for the place box (PlaceSearch), or null for none. */
+  /** `placeSearch`: { find, suggest, where } for the place box (PlaceSearch), or null for none. */
   constructor(el, { basemap = DEFAULT_BASEMAP, center = [52.52, 13.405], zoom = 14, onError, onStyleError, onAreaClick, onStyleSource, placeSearch = null } = {}) {
     this.el = el;
     this.basemapName = BASEMAPS[basemap] ? basemap : DEFAULT_BASEMAP;
@@ -492,9 +480,9 @@ class ResultMap {
     this.map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "top-right");
     // the browser's own location: shown on the map, sent nowhere
     this.map.addControl(new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, fitBoundsOptions: { maxZoom: PLACE_MAX_ZOOM } }), "top-right");
-    if (placeSearch) this.map.addControl(new PlaceSearch(placeSearch.find, placeSearch.where, ({ kind, bbox: [s, w, n, e] }) => {
-      if (s === n && w === e) this.map.jumpTo({ center: [w, s], zoom: PLACE_POINT_ZOOM[kind] ?? PLACE_MAX_ZOOM });
-      else this.fit([s, w, n, e], PLACE_MAX_ZOOM);
+    if (placeSearch) this.map.addControl(new PlaceSearch(placeSearch, ([s, w, n, e], zoom) => {
+      if (s === n && w === e) this.map.jumpTo({ center: [w, s], zoom });
+      else this.fit([s, w, n, e], zoom);
     }), "top-left");
     this.map.addControl(new maplibregl.ScaleControl({ unit: "metric" }), "bottom-left");
     this.ready = false;                    // isStyleLoaded() stays false while tiles load, so track style.load
@@ -644,6 +632,14 @@ class ResultMap {
     this.applyTerrain();
     this.applyScene();
     for (const url of imgs) m.loadImage(url).then(r => { if (!m.hasImage(url)) m.addImage(url, r.data); }).catch(e => this.styleNote("Front matter icon " + url + ": " + e.message));
+    // the editor's pick over everything (the veil dims the results and the basemap's labels alike)
+    m.addSource(OWN + "veil", { type: "geojson", data: EMPTY_FC });
+    m.addSource(OWN + "pick", { type: "geojson", data: EMPTY_FC });
+    m.addSource(OWN + "pickaround", { type: "geojson", data: EMPTY_FC });
+    m.addSource(OWN + "pickaroundline", { type: "geojson", data: EMPTY_FC, tolerance: 0 });      // else its shortest pieces are dropped
+    for (const l of PICK_LAYERS) m.addLayer(l);
+    m.setPaintProperty(OWN + "pick-veil", "fill-color", darkBasemap(m) ? VEIL.dark : VEIL.light);
+    this.drawPick();
     // boxes (download preview, incomplete data)
     m.addSource(OWN + "boxes", { type: "geojson", data: this.boxesFC() });
     m.addLayer({ id: OWN + "box-dl", type: "line", source: OWN + "boxes", filter: ["==", ["get", "k"], "download"], paint: { "line-color": "#2563eb", "line-width": 2, "line-dasharray": [3, 2] } });
@@ -801,6 +797,28 @@ class ResultMap {
     this.selectedObject = features.length && features[0].properties["@id"] != null ? [features[0].properties["@type"], features[0].properties["@id"]] : null;
     for (const id of this.selectedIds) this.map.setFeatureState({ source: SRC, id }, { selected: true });
   }
+  /**
+   * The editor's pick (a FeatureCollection from pickGeoJSON, or null for none; `fc.around` holds around's search
+   * region, app/around.js aroundRegion), drawn over the dimmed results.
+   * `preview` shows one only while the pointer rests on it: previewPick(null) brings back the kept one.
+   */
+  setPick(fc) { this.state.pick = fc; this.state.preview = null; this.drawPick(); }
+  previewPick(fc) { this.state.preview = fc; this.drawPick(); }
+  drawPick() {
+    const fc = this.state.preview ?? this.state.pick ?? null;
+    this.map.getSource(OWN + "pick")?.setData(fc ?? EMPTY_FC);
+    this.map.getSource(OWN + "pickaround")?.setData(fc?.around?.fill ?? EMPTY_FC);
+    this.map.getSource(OWN + "pickaroundline")?.setData(fc?.around?.outline ?? EMPTY_FC);
+    this.map.getSource(OWN + "veil")?.setData(fc ? { type: "Feature", geometry: { type: "Polygon", coordinates: [WORLD_RING] }, properties: {} } : EMPTY_FC);
+  }
+  /** Moves the map to show a pick when it's out of view; one already partly in view stays where it is. */
+  revealPick(fc) {
+    const b = featuresBounds([...fc.features, ...(fc.around?.fill.features ?? [])]), v = this.view();
+    if (!b || !v) return;
+    const [s, w, n, e] = b, [vs, vw, vn, ve] = v.bbox;
+    if (s > vn || n < vs || w > ve || e < vw) this.fit(b);
+  }
+
   /** No results, keeping the style (a front matter style stays until a query without one draws). */
   clearResults() {
     this.popup.remove();
@@ -825,10 +843,8 @@ class ResultMap {
   /** bbox = [s, w, n, e] */
   fit(bbox, maxZoom = 18) { const [s, w, n, e] = bbox; this.map.fitBounds([[w, s], [e, n]], { padding: 24, maxZoom, duration: 0 }); }
   fitResults() {
-    let s = 90, w = 180, n = -90, e = -180;
-    const walk = (c) => { if (typeof c[0] === "number") { w = Math.min(w, c[0]); e = Math.max(e, c[0]); s = Math.min(s, c[1]); n = Math.max(n, c[1]); } else c.forEach(walk); };
-    for (const f of this.state.fc.features) walk(f.geometry.coordinates);
-    if (s <= n) this.fit([s, w, n, e]);
+    const b = featuresBounds(this.state.fc.features);
+    if (b) this.fit(b);
   }
   /** Applies front matter `options` (center, zoom, bounds, pitch, bearing, roll) before a run. */
   /** Sets the view from front matter options (none: {}). A tilt, turn or roll that earlier options set and these
@@ -852,7 +868,7 @@ class ResultMap {
 
 // everything, for both pages: Bypass Web imports what it uses, the server page's ui-map-bridge.js all of it
 export { AREA_HIT_PX, AREA_KEYS, ATTRIBUTION_DELAY_MS, ATTRIBUTION_SKIP, attributionNodes, BASEMAPS, basemapSlots,
-  C, colour, DEFAULT_BASEMAP, DEFAULT_LAYERS, derivedGeometry, edgeMidpoint, EMPTY_FC, fmSourceId, frontMatterHosts, GLYPHS, inRing,
+  AREA_COLOUR, C, colour, DEFAULT_BASEMAP, DEFAULT_LAYERS, derivedGeometry, edgeMidpoint, EMPTY_FC, featuresBounds, fmSourceId, frontMatterHosts, GLYPHS, inRing,
   insideRing, isAreaWay, joinRings, LABEL_CHAR_PX, LABEL_HALF_HEIGHT_PX, LAYER_KEYS, LAYOUT_ALWAYS, link, ll,
   MAPLIBRE_LINK, normalizeLayer, OFM_ATTR, OSM_ATTR, OWN, PAINT_SYMBOL, relationPolygon, ResultMap,
   SafeAttribution, sameP, SEL_COLOUR, SELECT_LAYERS, SLOT_OF_TYPE, splitFrontMatter, SRC, toGeoJSON,

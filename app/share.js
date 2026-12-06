@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Bypass Web, app/share.js: Share links (Turbo's Q, C and R, in the fragment) and the Export dialogue.
 // An ES module, loaded through app/main.js; it imports what it uses from the other modules and ui-map.js.
-import { $, flash, setStatus } from "./core.js";
-import { cm, TOUCH } from "./editor.js";
+import { $, flash, setStatus, TOUCH } from "./core.js";
+import { cm } from "./editor.js";
 import { info, rmap } from "./map.js";
 import { keepLinkView, run } from "./run.js";
 import { cleanGeoJSON, COMAPS_MAX_POINTS, comapsLink, downloadText, josmLoad, last, osmIds, pointOf, RESULT_EXT,

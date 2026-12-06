@@ -28,13 +28,27 @@ export { Unsupported, Incomplete, RuntimeQLError, WAY_AREA_OFFSET, REL_AREA_OFFS
 // Overpass's statement names (each statement's get_name()), which its runtime errors quote (engine.py)
 const STATEMENT_NAMES = { query: 'query', union: 'union', recurse: 'recurse', copy: 'item', foreach: 'foreach', for: 'for',
   if: 'if', complete: 'complete', is_in: 'coord-query', map_to_area: 'map-to-area', out: 'print', local: 'localize' };
+// The statements whose result set the page can show after a run: those that write `into`. foreach and for keep what
+// their body read in the last round instead; `if` writes nothing itself.
+const KEPT_KINDS = new Set(['query', 'union', 'copy', 'recurse', 'is_in', 'map_to_area', 'make', 'local', 'complete']);
+// How the page prints a kept set: as `out body geom`, so the map can draw it
+const KEPT_OUT = { kind: 'out', verbosity: 'body', geom: 'geom', sort: 'asc', ids: true };
+const TYPE_COUNT_MAX = 100_000;  // elements of a kept set whose types are counted (keptSets runs after every live count)
 
 export class Engine {
   constructor(store) {
     this.store = store; this.version = -1; this.deadline = Infinity; this.ticks = 0; this.maxTimeout = Infinity;
     this.noWayNodeIds = NO_WAYNODE_IDS;   // the end of every way-node-ID message; NO_WAYNODE_IDS_FILE for an imported file
     this.dataTime = null;     // the OSM data's time (2026-11-09T21:22:17Z), set by whoever opened the bundle:
-  }                           // Overpass's timestamp_osm_base (engine.py data_time)
+                              // Overpass's timestamp_osm_base (engine.py data_time)
+    this.keepSets = false;    // keep each statement's last result set (keptSets, keptElements): the page's set view
+    this.kept = null;         // statement -> { line, into, runs, set } of the last run with keepSets
+    this.runs = 0;            // runs so far: kept sets are shown only while no other run has come since
+    this.keptRun = -1;
+    this.failed = null;       // { line, message, timedOut } of the statement a kept run stopped in
+    this.skipOut = false;     // run without printing (`out` changes no set): for counts only
+    this.timeoutError = null; // the last timeout thrown, to tell it from other errors
+  }
 
   /** Cooperative [timeout:] check (engine.py _tick): cheap enough for hot loops. */
   tick() {
@@ -46,7 +60,7 @@ export class Engine {
    *  body takes milliseconds per element can't run minutes past its [timeout:]. */
   check() {
     this.ticks = 0;
-    if (performance.now() > this.deadline) throw this.timedOut();
+    if (performance.now() > this.deadline) throw (this.timeoutError = this.timedOut());
   }
 
   /** The timeout, naming the statement and line it stopped in (engine.py _timed_out): the remark is
@@ -206,10 +220,10 @@ export class Engine {
     this.ticks = 0;
     this.current = null;
     this.derived = [];
+    this.runs++;
+    if (this.keepSets) { this.kept = new Map(); this.keptRun = this.runs; this.failed = null; }
     // no set exists before a statement writes it, `_` neither (aggregators.cc: set functions over it give no tag)
-    const ctx = { sets: new Map(), bbox: settings.bbox ?? null, usedAreas: false, val: '', forvals: new Map(), derivedIds: 0,
-      result: { version: 0.6, generator: 'osm-bypass browser', osm3s: null, elements: [] }, notes: new Set(notes),
-      incomplete: new Map() };
+    const ctx = this.context(settings, notes);
     try {
       for (const s of statements) this.exec(s, ctx);
     } catch (e) {
@@ -217,6 +231,35 @@ export class Engine {
       throw e;
     }
     return this.answer(ctx, settings);
+  }
+
+  /**
+   * Runs a program's top-level statements again without printing or keeping sets, calling before(statement, ctx)
+   * ahead of each, after(ctx) at the end and afterEach(statement, ctx) after each, for at most `seconds` (hints.js counts variants of a query with the
+   * sets it would read; the worker reads sets for suggestions). Stops at the first error, running out of time
+   * included. The last run's state (kept sets, derived elements, its clock) is put back afterwards.
+   */
+  probe(src, seconds, before, after = null, afterEach = null) {
+    const saved = { keepSets: this.keepSets, skipOut: this.skipOut, derived: this.derived, deadline: this.deadline,
+      timeoutSeconds: this.timeoutSeconds, timeoutGiven: this.timeoutGiven, started: this.started, current: this.current };
+    try {
+      this.sync();                                   // the store as it is now (run() does the same)
+      const { settings, statements } = parse(src);
+      Object.assign(this, { keepSets: false, skipOut: true, derived: [], current: null, ticks: 0,
+        timeoutSeconds: seconds, timeoutGiven: false, started: performance.now() });
+      this.deadline = this.started + seconds * 1000;
+      const ctx = this.context(settings);
+      for (const s of statements) { before(s, ctx); this.exec(s, ctx); afterEach?.(s, ctx); }
+      after?.(ctx);
+    } catch { /* out of time, or an error the run itself reports */ }
+    finally { Object.assign(this, saved); }
+  }
+
+  /** The state of one run: its sets, its settings' bbox, the elements printed, notes. */
+  context(settings, notes = []) {
+    return { sets: new Map(), bbox: settings.bbox ?? null, usedAreas: false, val: '', forvals: new Map(), derivedIds: 0,
+      result: { version: 0.6, generator: 'osm-bypass browser', osm3s: null, elements: [] }, notes: new Set(notes),
+      incomplete: new Map() };
   }
 
   /** The result of what the query has printed (engine.py _answer). */
@@ -278,7 +321,72 @@ export class Engine {
   exec(s, ctx) {
     const outer = this.current;
     this.current = s;
-    try { this.execStatement(s, ctx); } finally { this.current = outer; }
+    try { this.execStatement(s, ctx); }
+    catch (e) {                                      // the innermost statement is the first to see the error
+      if (this.keepSets && !this.failed) this.failed = { line: s.line, message: e.message, timedOut: e === this.timeoutError };
+      throw e;
+    }
+    finally { this.current = outer; }
+    if (this.keepSets && KEPT_KINDS.has(s.kind)) this.keep(s, ctx.sets.get(s.into) ?? new Set());
+  }
+
+  /** Notes the set a statement wrote. A reference, not a copy: statements store new sets and never change a
+   *  stored one. In a loop, the last run's set is kept and the runs are counted. */
+  keep(s, set) {
+    const k = this.kept.get(s);
+    if (k) { k.runs++; k.set = set; }
+    else this.kept.set(s, { line: s.line, seq: s.seq, into: s.into, runs: 1, set, loop: !KEPT_KINDS.has(s.kind) });
+  }
+
+  /** Whether the kept sets are the last run's: another run since may have changed the data or its derived elements. */
+  keptCurrent() { return this.kept !== null && this.keptRun === this.runs; }
+
+  /** Where the last kept run stopped, if it failed in a statement (not in parsing): { line, message, timedOut }. */
+  keptFailure() { return this.keptCurrent() ? this.failed : null; }
+
+  /** The kept sets of the last run, in the order their statements first ran: [{ line, seq, into, runs, count, types,
+   *  loop }]; loop: a foreach's or for's last round, what its body read. seq links each to its statement in the editor's outline (outline.js). */
+  keptSets() {
+    return this.keptCurrent() ? [...this.kept.values()].map(({ line, seq, into, runs, set, loop }) => ({ line, seq, into, runs, count: set.size,
+      types: this.typeCounts(set), ...(loop && { loop }) })) : [];
+  }
+
+  /** [nodes, ways, relations, areas, derived] in a set, for the editor's type marks; null for a set too large to
+   *  count on every run. */
+  typeCounts(set) {
+    if (set.size > TYPE_COUNT_MAX) return null;
+    const c = [0, 0, 0, 0, 0];
+    for (const r of set) c[this.typeOf(r)]++;
+    return c;
+  }
+
+  /** The k-th kept set (in keptSets' order) itself, or null. */
+  keptSet(k) { return this.keptCurrent() ? [...this.kept.values()][k]?.set ?? null : null; }
+
+  /** The k-th kept set (in keptSets' order) as Overpass elements with geometry, at most `limit` of them in
+   *  output order; null if there's no such set. */
+  keptElements(k, limit) {
+    const set = this.keptSet(k);
+    if (!set) return null;
+    this.deadline = performance.now() + this.timeoutSeconds * 1000;
+    const ctx = this.context({});
+    this.out({ ...KEPT_OUT, limit }, set, ctx);
+    return ctx.result.elements;
+  }
+
+  /** The ways and relations the k-th kept set's areas were made from, with geometry, at most `limit` of them,
+   *  each with `area`: that area's id. For drawing only: Overpass prints areas without geometry. */
+  keptAreaOutlines(k, limit) {
+    const set = this.keptSet(k);
+    if (!set) return null;
+    const areaOf = new Map();                       // the way or relation -> its area's id
+    for (const r of set) if (isArea(r) && areaOf.size < limit) areaOf.set(this.base(r), this.idOf(r));
+    if (!areaOf.size) return [];
+    this.deadline = performance.now() + this.timeoutSeconds * 1000;
+    const ctx = this.context({});
+    this.out({ ...KEPT_OUT, limit }, new Set(areaOf.keys()), ctx);
+    const areaId = new Map([...areaOf].map(([r, id]) => [this.typeName(r) + this.idOf(r), id]));
+    return ctx.result.elements.map(e => ({ ...e, area: areaId.get(e.type + e.id) }));
   }
 
   execStatement(s, ctx) {
@@ -299,6 +407,7 @@ export class Engine {
         for (const r of this.storageOrder(sets.get(s.from) ?? new Set())) {
           this.tick();
           sets.set(s.into, new Set([r]));
+          if (this.keepSets) this.keep(s, sets.get(s.into));
           for (const sub of s.body) this.exec(sub, ctx);
         }
         sets.set(s.into, new Set());
@@ -317,6 +426,7 @@ export class Engine {
         sets.set(s.into, new Set());
         for (const v of [...groups.keys()].sort(cpCompare)) {
           sets.set(s.into, groups.get(v));
+          if (this.keepSets) this.keep(s, sets.get(s.into));
           ctx.forvals.set(s.into, v);
           if (s.into === '_') ctx.val = v;
           for (const sub of s.body) this.exec(sub, ctx);
@@ -350,7 +460,7 @@ export class Engine {
       case 'recurse': sets.set(s.into, this.recurse(s.op, sets.get(s.from) ?? new Set(), ctx)); break;
       case 'is_in': sets.set(s.into, this.isIn(s, ctx)); break;
       case 'map_to_area': sets.set(s.into, this.mapToArea(sets.get(s.from) ?? new Set(), ctx)); break;
-      case 'out': this.out(s, sets.get(s.from) ?? new Set(), ctx); break;
+      case 'out': if (!this.skipOut) this.out(s, sets.get(s.from) ?? new Set(), ctx); break;
     }
   }
 }

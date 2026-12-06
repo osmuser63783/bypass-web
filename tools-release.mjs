@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
 
-const PUBLISH = ['index.html', 'app', 'src', 'data', 'vendor', 'ui-map.js', 'export.js', 'examples.js', 'serve.py',
+const PUBLISH = ['index.html', 'app', 'src', 'data', 'vendor', 'ui-map.js', 'place-search.js', 'export.js', 'examples.js', 'serve.py',
   'LICENSES.txt', 'LICENSE.txt', 'icon.svg', 'icon-32.png', 'icon-180.png',
   'preview.jpg', 'google630684d18807411d.html',    // link previews; Google Search Console's verification
   '404.html', 'robots.txt'];                       // without 404.html, Pages answers unknown addresses with index.html
@@ -25,7 +25,7 @@ const BEACON_HOST = 'https://static.cloudflareinsights.com';
 // COOP allows popups: the JOSM button on Safari opens JOSM's address in a tab and later sends that tab on to
 // /zoom, which plain same-origin would cut off. Files referenced with ?v=<release> can be kept a year (each
 // release asks for new addresses); index.html and the files it doesn't version keep Pages' revalidating default.
-const IMMUTABLE = ['/app/*', '/src/*', '/vendor/*', '/data/*', '/ui-map.js', '/export.js', '/examples.js'];
+const IMMUTABLE = ['/app/*', '/src/*', '/vendor/*', '/data/*', '/ui-map.js', '/place-search.js', '/export.js', '/examples.js'];
 const HEADERS = `# Response headers for Cloudflare Pages (tools-release.mjs writes this file)
 /*
   Content-Security-Policy: frame-ancestors 'none'
@@ -89,7 +89,7 @@ rewrite('index.html', /<link rel="stylesheet"[^>]*>/, (m) => `${m}\n${preload.ma
 // MapLibre). CodeMirror's files import each other: versioning only app/editor.js's imports would load a second
 // copy of each, which CodeMirror refuses.
 const IMPORT = /(from |import\(|^import )(["'])(\.{1,2}\/[^"'?]+\.m?js)\2/gm;
-const modules = ['ui-map.js', ...['src', 'app', 'vendor/codemirror-6'].flatMap(d => readdirSync(join(out, d)).filter(f => f.endsWith('.js')).map(f => `${d}/${f}`))];
+const modules = ['ui-map.js', 'place-search.js', ...['src', 'app', 'vendor/codemirror-6'].flatMap(d => readdirSync(join(out, d)).filter(f => f.endsWith('.js')).map(f => `${d}/${f}`))];
 for (const f of modules) {
   count += rewrite(f, IMPORT, (m, kw, q, url) => `${kw}${q}${url}${v}${q}`, 0);
   const left = readFileSync(join(out, f), 'utf8').match(/(?:from |import\(|^import )["']\.{1,2}\/[^"'?]+["']/m);
