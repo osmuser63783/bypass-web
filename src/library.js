@@ -99,12 +99,21 @@ export function bundleInfo(bundle) {
 // cut short. Each write therefore goes to meta.new.json first, then meta.json: one of the two is always whole.
 const SPARE = 'meta.new.json';
 
-export async function writeMeta(meta) {
+async function writeMetaNow(meta) {
   meta.format = FORMAT;
   meta.modified = Date.now();
   const d = await dir(meta.id), bytes = new TextEncoder().encode(JSON.stringify(meta));
   await writeFile(d, SPARE, bytes);
   await writeFile(d, 'meta.json', bytes);
+}
+
+let lastSave = Promise.resolve();
+
+/** Saves take turns: a file can't be opened for writing twice, and a download doesn't wait for the saves it makes on the way. */
+export function writeMeta(meta) {
+  const save = lastSave.then(() => writeMetaNow(meta));
+  lastSave = save.catch(() => {});                    // the caller hears of a failure; the next save runs anyway
+  return save;
 }
 
 async function metaIn(d) {
