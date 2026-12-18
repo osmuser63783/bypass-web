@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Bypass Web, app/map.js: The map (ui-map.js), the tabs, and the open saved area in the header and on the map.
 // An ES module, loaded through app/main.js; it imports what it uses from the other modules and ui-map.js.
-import { call, esc, fmtBytes, fmtDate, fmtDay, LS, srcLabel } from "./core.js";
+import { call, daysOld, esc, fmtBytes, fmtDate, fmtDay, LS, srcLabel, updateDue } from "./core.js";
 import { cm } from "./editor.js";
 import { addNote } from "./notes.js";
 import { BASEMAPS, DEFAULT_BASEMAP, ResultMap } from "../ui-map.js";
@@ -152,22 +152,29 @@ let info = null;
 const areaListeners = [];
 /** Calls `f` whenever another area is open, or the open one has new data. */
 function onAreaChange(f) { areaListeners.push(f); }
-function showInfo(i) {
-  info = i;
-  const bits = [], meta = document.getElementById("meta");
+/** The header's line on the open area. Data that's likely out of date is marked, with an Update button (areas.js). */
+function showMeta() {
+  const i = info, bits = [], meta = document.getElementById("meta");
   if (!i) bits.push("<strong>No saved area yet</strong>", "pan the map to your area and click Load this area");
   else {
     bits.push(`<strong>${esc(i.name)}</strong>`);
     if (!i.tiles) bits.push("empty · click Load this area");
     else {
       const day = fmtDay(i.timestamp);
-      if (day) bits.push("data as of " + esc(day));
+      if (day && i.canLoad && i.boxes.length && updateDue(i)) bits.push(`<span class="old"><b aria-hidden="true">!</b> data from ${esc(day)}, ` +
+        `${daysOld(i.timestamp)} <button title="Check for newer data and download it">Update</button></span>`);
+      else if (day) bits.push("data as of " + esc(day));
       bits.push(`${i.tiles} tiles`);
     }
   }
   meta.innerHTML = bits.join(" · ");
   meta.title = i ? `From ${srcLabel(i.source)}` + (i.tiles ? `, revision ${i.revision} (${fmtDate(i.timestamp)}): ` +
     `${i.tiles} tiles, ${fmtBytes(i.bytes)}, ${i.features.toLocaleString()} features` : "") : "";
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) showMeta(); });   // a tab left open for days
+function showInfo(i) {
+  info = i;
+  showMeta();
   document.title = i ? `${i.name} · Bypass Web` : "Bypass Web";
   covCells = new Set(i ? i.coverage.cells : []);
   // Where the saved tiles hold complete data: outlined; the map outside it is shaded.
@@ -220,5 +227,5 @@ function outsideCoverage(e) {
   return !pts.some(([la, lo]) => inCoverage(la, lo));
 }
 
-export { coverageBounds, inCoverage, info, onAreaChange, outsideCoverage, rmap, savedView, showInfo, showTab,
+export { coverageBounds, inCoverage, info, onAreaChange, outsideCoverage, rmap, savedView, showInfo, showMeta, showTab,
   viewCovered, viewMostlyCovered };

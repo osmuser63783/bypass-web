@@ -132,10 +132,15 @@ function fmtBytes(n) {
 }
 const fmtDate = ms => ms > 0 ? new Date(ms).toISOString().slice(0, 16).replace("T", " ") + " UTC" : "no date";
 const fmtDay = ms => ms > 0 ? new Date(ms).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" }) : null;
+const DAY_MS = 864e5;
+/** Whether an area (or the open one's info) is likely behind its bundle: its data is a day old, and no download or
+ *  Update has found it current within a day. Nothing is asked of the bundle until Update is clicked. */
+const updateDue = f => Date.now() >= Math.max(f.timestamp || 0, Number(LS.get("checked-" + f.id, "0"))) + DAY_MS;
+const daysOld = ms => { const n = Math.floor((Date.now() - ms) / DAY_MS); return `${n} day${n === 1 ? "" : "s"} old`; };
 const srcLabel = s => s.kind === "url" ? new URL(s.url).host + " · " + new URL(s.url).pathname.split("/").pop() : "file " + s.name;
 // Touch screens: share sheets, map-app links and no JOSM button (results.js, share.js); no focus on a new query
 const TOUCH = matchMedia("(pointer: coarse)").matches;
 const CAN_HOVER = matchMedia("(hover: hover)").matches;    // without it, a tap shows what hovering would
 
-export { $, ANALYTICS_TOKEN, button, call, CAN_HOVER, DEFAULT_QUERY, DEFAULT_SOURCE, esc, flash, fmtBytes, fmtDate, fmtDay,
-  JOSM_LIMIT, LS, MAP_LIMIT, restartWorker, setStatus, shownUrl, srcLabel, TABLE_COLS, TABLE_FILTER_MS, TABLE_PAGE, TOUCH, withClient, worker };
+export { $, ANALYTICS_TOKEN, button, call, CAN_HOVER, daysOld, DEFAULT_QUERY, DEFAULT_SOURCE, esc, flash, fmtBytes, fmtDate, fmtDay,
+  JOSM_LIMIT, LS, MAP_LIMIT, restartWorker, setStatus, shownUrl, srcLabel, TABLE_COLS, TABLE_FILTER_MS, TABLE_PAGE, TOUCH, updateDue, withClient, worker };

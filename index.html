@@ -70,6 +70,11 @@ header { height: 48px; display: flex; align-items: center; gap: 12px; padding: 0
 header h1 { font-size: 16px; margin: 0; font-weight: 650; letter-spacing: .2px; }
 header .meta { color: var(--muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 header .meta strong { color: var(--text); font-weight: 600; }
+header .meta:has(.old) { white-space: normal; }      /* wraps: cut short, the mark would be gone */
+header .meta .old { display: inline-block; white-space: nowrap; padding: 2px 4px 2px 8px; border-radius: 8px; background: var(--warn-bg); color: var(--warn); }
+header .meta .old b { display: inline-block; width: 15px; margin-right: 2px; border-radius: 50%; background: var(--warn); color: var(--warn-bg);
+  font-size: 11px; line-height: 15px; text-align: center; }
+header .meta .old button { margin-left: 4px; padding: 1px 8px; font-size: 12px; }
 header .spacer { flex: 1; }
 button, select { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--border);
   border-radius: 6px; padding: 5px 10px; cursor: pointer; }
@@ -543,7 +548,7 @@ header { min-width: 0; overflow: hidden; }
     <h3>How accurate are the results?</h3>
     <p>Bypass reads the same query language as Overpass, and its answers have been checked against the real Overpass API running on the same map data. The test covers about 3,000 queries, real and synthetic ones. The answers match (the same objects, with the same tags and shapes, in the same order), except the following known differences:</p>
     <ul>
-      <li><strong>The data is up to a day old:</strong> public Overpass servers are usually minutes behind OpenStreetMap. The data Bypass uses is rebuilt daily (date in the header). To get newer data, click Update in Saved areas.</li>
+      <li><strong>The data is up to a day old:</strong> public Overpass servers are usually minutes behind OpenStreetMap. The data Bypass uses is rebuilt daily (date in the header, marked once it's a day old). To get newer data, click Update.</li>
       <li><strong>Only inside your saved area:</strong> the data is complete inside the outlined area. Results beyond it may be missing; they're dimmed, and Load this area fills the gap. A query about a place that reaches outside it asks you to load the rest.</li>
       <li><strong>Relations that reach beyond your saved area,</strong> such as bus routes or borders, miss their members outside it, in the results and on the map. The Notes tab says so. Load the rest to complete them. A relation used as an area (<code>area[…]</code>, <code>map_to_area</code>) must be complete, and the query asks you to load the rest.</li>
       <li><strong>No edit history:</strong> with Overpass, you can check who edited what and when, version numbers and old states of the map. Bypass does not support this. Queries that ask for them (<code>out meta</code>, <code>[date:]</code>, <code>[diff:]</code>, filters on user or version) are refused rather than answered without them. Load into JOSM fetches the current versions from OpenStreetMap when you want to edit.</li>

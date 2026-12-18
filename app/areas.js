@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Bypass Web, app/areas.js: Saved areas: the progress dialogue, opening an area, Load this area (target, estimate, download), and the Saved areas dialogue.
 // An ES module, loaded through app/main.js; it imports what it uses from the other modules and ui-map.js.
-import { button, call, DEFAULT_SOURCE, esc, fmtBytes, fmtDate, LS, setStatus, shownUrl, srcLabel, withClient, worker } from "./core.js";
-import { coverageBounds, info, rmap, showInfo } from "./map.js";
+import { button, call, DEFAULT_SOURCE, esc, fmtBytes, fmtDate, LS, setStatus, shownUrl, srcLabel, updateDue, withClient, worker } from "./core.js";
+import { coverageBounds, info, rmap, showInfo, showMeta } from "./map.js";
 import { refreshOtherAreas } from "./other-areas.js";
 import { lastView, noteView, run, runBtn } from "./run.js";
 import { takeRunOnOpen } from "./share.js";
@@ -130,8 +130,9 @@ async function loadArea(bbox, forced = null, opts = {}) {
   let est;
   try { est = await call("estimate", { bbox, url, target: target.kind === "open" ? undefined : target.kind === "new" ? "new" : target.id, merge: merge.map(m => m.id) }); }
   catch (ex) { dlResult(update ? `Update ${targetName}` : "Download this area", `<div class="dl-msg err">${esc(ex.message)}</div>`); return; }
-  if (update) LS.set("checked-" + (target.kind === "open" ? info.id : target.id), String(Date.now()));
   if (update && !est.stale) {
+    LS.set("checked-" + target.id, String(Date.now()));
+    showMeta();
     dlResult("Up to date", `<div class="dl-msg ok">${esc(targetName)} has the latest data, from ${fmtDate(est.timestamp).slice(0, 10)}.</div>`);
     return;
   }
@@ -195,6 +196,7 @@ async function startDownload(bbox, url, target = { kind: "open" }, merge = [], u
   catch (e) { runBtn.disabled = false; dlResult("Download failed", `<div class="dl-msg err">${esc(e.message)}</div>`); return; }
   finally { window.removeEventListener("beforeunload", warnLeaving); }
   runBtn.disabled = false;
+  if (!(r.cancelled && update)) LS.set("checked-" + r.info.id, String(Date.now()));   // its tiles are of the bundle's release now
   showInfo(r.info);
   if (info) LS.set("library", info.id);
   if (r.cancelled && update) dlResult("Update cancelled", '<div class="dl-msg">Nothing was changed.</div>');
@@ -213,14 +215,12 @@ async function startDownload(bbox, url, target = { kind: "open" }, merge = [], u
 }
 
 // ---- saved areas: list, open, export, import, delete, storage
-const DAY_MS = 864e5;
-/** Whether Update is shown as the main button: the area's data is a day old and Update hasn't checked for a day
- *  (as the server page's Map data, libraries.js updateDue). Nothing is asked of the bundle until Update is clicked. */
-function updateDue(f) {
-  if (Date.now() < Number(LS.get("checked-" + f.id, "0")) + DAY_MS) return false;
-  const t = Date.parse(f.timestamp || "");
-  return !isFinite(t) || Date.now() >= t + DAY_MS;
+/** Update for a saved area: its dialogue says what there is to download, or that the area is up to date. */
+function updateArea(f) {
+  const [w, s, e, n] = f.boxes[0];                          // an area's own box adds no tiles
+  loadArea([s, w, n, e], { kind: f.id === info?.id ? "open" : "other", id: f.id, name: f.name, url: f.source.url }, { update: true });
 }
+document.getElementById("meta").onclick = ev => { if (ev.target.closest("button")) updateArea(info); };
 const dataov = document.getElementById("dataov");
 document.getElementById("databtn").onclick = () => openData();
 document.getElementById("dt-close").onclick = () => { dataov.hidden = true; };
@@ -272,11 +272,7 @@ async function openData() {
   }
   const byId = (id) => d.libraries.find(x => x.id === id);
   t.querySelectorAll("[data-open]").forEach(b => b.onclick = async () => { dataov.hidden = true; await openLibrary(b.dataset.open, byId(b.dataset.open).name); });
-  t.querySelectorAll("[data-upd]").forEach(b => b.onclick = () => {
-    const f = byId(b.dataset.upd), [w, s, e, n] = f.boxes[0];          // an area's own box adds no tiles
-    dataov.hidden = true;
-    loadArea([s, w, n, e], { kind: f.id === d.current ? "open" : "other", id: f.id, name: f.name, url: f.source.url }, { update: true });
-  });
+  t.querySelectorAll("[data-upd]").forEach(b => b.onclick = () => { dataov.hidden = true; updateArea(byId(b.dataset.upd)); });
   t.querySelectorAll("[data-ren]").forEach(b => b.onclick = async () => {
     const f = byId(b.dataset.ren);
     const name = prompt("New name for " + f.name, f.name);
